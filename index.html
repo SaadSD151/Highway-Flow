@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Highway Flow</title>
+<link rel="stylesheet" href="src/style.css">
+<script type="importmap">{ "imports": { "three": "./lib/three.module.min.js" } }</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="view"></canvas>
+
+  <div id="topbar">
+    <div class="brand">Highway<span>Flow</span></div>
+    <div class="stat"><small>Budget</small><b id="money">$0</b></div>
+    <div class="stat"><small>Roads</small><b id="roadlen">0 m</b></div>
+  </div>
+
+  <div id="hint"></div>
+
+  <div id="toolbar">
+    <button data-tool="view" class="on" title="Move camera (1)"><i>✥</i>View</button>
+    <button data-tool="road" title="Build road (2)"><i>━</i>Road</button>
+    <button data-tool="bulldoze" title="Remove road (3)"><i>✖</i>Bulldoze</button>
+    <span class="sep"></span>
+    <div id="lanes">
+      <button data-lanes="2" title="2-lane street">2</button>
+      <button data-lanes="4" class="on" title="4-lane avenue">4</button>
+      <button data-lanes="6" title="6-lane highway">6</button>
+      <small>lanes</small>
+    </div>
+    <span class="sep"></span>
+    <button id="undo" title="Undo (Ctrl+Z)"><i>↶</i>Undo</button>
+  </div>
+
+  <div id="loading">Building the city…</div>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

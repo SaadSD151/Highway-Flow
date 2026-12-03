@@ -1,0 +1,33 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #9fc3dd; font-family: "Segoe UI", system-ui, sans-serif; user-select: none; }
+#app, #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#view { outline: none; }
+
+#topbar { position: absolute; top: 14px; left: 14px; display: flex; gap: 10px; align-items: stretch; }
+#topbar > div { background: rgba(20, 28, 38, .78); color: #fff; border-radius: 10px; padding: 8px 14px; backdrop-filter: blur(6px); box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+.brand { font-weight: 800; font-size: 20px; letter-spacing: .5px; display: flex; align-items: center; }
+.brand span { color: #4fd18b; margin-left: 2px; }
+.stat { display: flex; flex-direction: column; min-width: 96px; }
+.stat small { font-size: 11px; opacity: .65; text-transform: uppercase; letter-spacing: .8px; }
+.stat b { font-size: 17px; font-variant-numeric: tabular-nums; }
+.stat b.low { color: #ff7a6b; }
+
+#toolbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center;
+  background: rgba(20, 28, 38, .82); padding: 8px; border-radius: 14px; backdrop-filter: blur(6px); box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+#toolbar button { background: transparent; color: #dfe7ef; border: 0; border-radius: 9px; padding: 7px 12px; font: inherit; font-size: 12px; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 64px; }
+#toolbar button i { font-style: normal; font-size: 18px; line-height: 20px; }
+#toolbar button:hover { background: rgba(255,255,255,.08); }
+#toolbar button.on { background: #2f8f5e; color: #fff; }
+#toolbar .sep { width: 1px; align-self: stretch; background: rgba(255,255,255,.15); margin: 0 4px; }
+#lanes { display: flex; gap: 4px; align-items: center; }
+#lanes button { min-width: 36px; font-size: 15px; font-weight: 700; padding: 10px 8px; }
+#lanes small { color: #9aa8b5; font-size: 11px; margin-left: 2px; }
+#lanes.off { opacity: .35; pointer-events: none; }
+
+#hint { position: absolute; bottom: 92px; left: 50%; transform: translateX(-50%); color: #fff; background: rgba(20,28,38,.6);
+  padding: 6px 14px; border-radius: 8px; font-size: 13px; white-space: nowrap; pointer-events: none; }
+#hint.warn { background: rgba(170, 45, 35, .85); }
+
+#loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: #9fc3dd; color: #234; font-size: 20px; font-weight: 600; }
+#loading.done { opacity: 0; pointer-events: none; transition: opacity .6s; }
