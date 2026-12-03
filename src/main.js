@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { CameraRig } from './camera.js';
 import { buildCity, HALF } from './city.js';
-import { Network, TYPES, typeWidth, ELEV_STEP, ELEV_MAX, DECK } from './network.js';
-import { Traffic } from './traffic.js';
-import { evaluate, place, DEMOLISH_COST } from './build.js';
-import { LEVELS, buildGrid, buildZones } from './levels.js';
+import { Network, TYPES, typeWidth, ELEV_STEP, ELEV_MAX, ELEV_MIN, DECK } from './network.js';
+import { Traffic, seedRandom } from './traffic.js';
+import { evaluate, place, planParallel, roundaboutPlan, buildRoundabout } from './build.js';
+import { LEVELS, NAMES, buildGrid, buildZones } from './levels.js';
+import { Railway } from './rail.js';
 
 const canvas = document.getElementById('view');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -41,7 +42,8 @@ const store = { get(k, d) { try { return JSON.parse(localStorage.getItem('hf:' +
 
 // ---------- world ----------
 let W = null; // { level, root, city, net, traffic, money, undo, goals, won }
-const S = { tool: 'road', type: 'ow1', curve: false, elev: 0, speed: 1, heat: false };
+const S = { tool: 'road', type: 'ow1', mode: 'straight', parallel: false, elev: 0, speed: 1, heat: false };
+const hashStr = t => { let h = 2166136261; for (const ch of t) h = Math.imul(h ^ ch.charCodeAt(0), 16777619); return h >>> 0; };
 
 function makeStadium(root, st) {
   const g = new THREE.Group();
@@ -66,7 +68,14 @@ function loadLevel(L) {
   const inside = st ? (x, z) => Math.abs(x - st.x) < st.w / 2 - 1 && Math.abs(z - st.z) < st.d / 2 - 1 : null;
   const city = buildCity(root, aniso, { skip: inside });
   if (st) makeStadium(root, st);
+  seedRandom(hashStr(L.id));
   const net = new Network(root, aniso);
+  if (L.rail) {
+    net.rail = new Railway(root, L.rail.points, L.rail);
+    const rp = [];
+    for (let d = 0; d <= net.rail.length; d += 4) { const q = net.rail.at(d); rp.push({ x: q.x, y: 0, z: q.z }); }
+    city.clearAlong(rp, 5);
+  }
   const segMap = buildGrid(net, { omit: inside });
   net.rebuildAll();
   const ext = L.setup(net, city) || {};
@@ -79,10 +88,11 @@ function loadLevel(L) {
   rig.heightAt = city.heightAt;
   rig.target.set(L.start.x, 0, L.start.z);
   rig.dist = rig.distGoal = L.start.dist;
-  W = { level: L, root, city, net, traffic, money: L.budget, spent: 0, undo: [], hold: 0, won: false };
+  W = { level: L, root, city, net, traffic, money: L.budget, spent: 0, undo: [], goals: L.goals.map(() => ({ hold: 0, done: false })), won: false, boards: [] };
   // warm up so the level opens with traffic already on the roads
-  for (let i = 0; i < 900; i++) traffic.step(0.1);
-  traffic.stats.done = 0; traffic.stats.failed = 0; traffic.stats.byFlow = {}; traffic.doneTimes = []; traffic.time = 0;
+  for (let i = 0; i < 900; i++) { traffic.step(0.1); net.rail?.update(0.1, net); }
+  traffic.stats.done = 0; traffic.stats.failed = 0; traffic.stats.byFlow = {}; traffic.doneTimes = []; traffic.arrLog = []; traffic.stats.rate = {}; traffic.time = 0;
+  makeBoards();
   for (const f of L.flows) traffic.stats.byFlow[f.id] = 0;
   $('lvl').textContent = L.name;
   refreshHud(); renderGoals();
@@ -94,19 +104,18 @@ function refreshHud() {
   $('money').textContent = fmt(W.money);
   $('money').classList.toggle('low', W.money < W.level.budget * 0.1);
 }
+function rateOf(g) { const r = W.traffic.stats.rate || {}; return g.flows.reduce((a, f) => a + (r['#' + f] || 0), 0); }
 function goalState() {
-  const st = W.traffic.stats;
-  return W.level.goals.map(g => {
-    if (g.kind === 'trips') { const v = g.flows.reduce((a, f) => a + (st.byFlow[f] || 0), 0); return { g, v, max: g.count, done: v >= g.count, text: `${Math.min(v, g.count)} / ${g.count}` }; }
-    const ok = st.flow >= g.min;
-    return { g, v: W.hold, max: g.hold, done: W.hold >= g.hold, text: `${Math.round(g.min * 100)}%+ for ${g.hold}s · ${Math.floor(Math.min(W.hold, g.hold))}s`, ok };
+  return W.level.goals.map((g, i) => {
+    const st = W.goals[i], v = rateOf(g), ok = v >= g.need;
+    return { g, st, v, ok, done: st.done, text: st.done ? 'Done' : ok ? `${v}/min · holding ${Math.floor(st.hold)}s of ${g.hold}s` : `${v} / ${g.need} per min` };
   });
 }
 function renderGoals() {
   const L = W.level, box = $('goals');
   if (!L.goals.length) { box.innerHTML = ''; return; }
-  box.innerHTML = '<h4>Goals</h4>' + goalState().map((s, i) => `<div class="goal" id="g${i}"><span><em></em><b></b></span><div class="meter"><i></i></div></div>`).join('');
-  goalState().forEach((s, i) => { box.querySelector(`#g${i} em`).textContent = s.g.label; });
+  box.innerHTML = '<h4>Targets · trips per minute</h4>' + L.goals.map((g, i) => `<div class="goal" id="g${i}"><span><em></em><b></b></span><div class="meter"><i></i></div></div>`).join('');
+  L.goals.forEach((g, i) => { box.querySelector(`#g${i} em`).textContent = g.label + (g.sub ? ` (${g.sub})` : ''); });
 }
 function updatePanel() {
   const st = W.traffic.stats;
@@ -123,18 +132,22 @@ function updatePanel() {
   goalState().forEach((s, i) => {
     const el = document.getElementById('g' + i); if (!el) return;
     el.classList.toggle('done', s.done);
-    el.querySelector('b').textContent = s.done ? 'Done' : s.text;
+    el.querySelector('b').textContent = s.done ? 'Done' : `${s.v} / ${s.g.need}`;
     const bar = el.querySelector('i');
-    bar.style.width = Math.min(100, s.v / s.max * 100) + '%';
-    bar.style.background = s.done ? '#4fd18b' : s.ok === false ? '#e2574c' : '#e3b23c';
+    bar.style.width = (s.done ? 100 : s.ok ? Math.min(100, s.st.hold / s.g.hold * 100) : Math.min(100, s.v / s.g.need * 100)) + '%';
+    bar.style.background = s.done ? '#4fd18b' : s.ok ? '#59b7ff' : '#e3b23c';
   });
+  updateBoards();
 }
 function checkWin(dt) {
   const L = W.level;
-  const fg = L.goals.find(g => g.kind === 'flow');
-  if (fg) W.hold = W.traffic.stats.flow >= fg.min && W.traffic.cars.length > 30 ? W.hold + dt : 0;
   if (W.won || !L.goals.length) return;
-  if (goalState().every(s => s.done)) {
+  goalState().forEach(s => {
+    if (s.st.done) return;
+    s.st.hold = s.ok && W.traffic.time > 20 ? s.st.hold + dt : 0;
+    if (s.st.hold >= s.g.hold) { s.st.done = true; toast(`${s.g.label}: target reached`, true); }
+  });
+  if (W.goals.every(s => s.done)) {
     W.won = true;
     const left = W.money / L.budget, stars = left >= 0.55 ? 3 : left >= 0.25 ? 2 : 1;
     const best = store.get('stars', {});
@@ -148,41 +161,121 @@ function checkWin(dt) {
   }
 }
 
+// ---------- 3D signboards: one per target, floating over its destination ----------
+function makeBoards() {
+  W.boards = W.level.goals.map(g => {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 200;
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthWrite: false, fog: false }));
+    sp.scale.set(64, 25, 1); sp.position.set(...g.at); sp.renderOrder = 30;
+    W.root.add(sp);
+    return { g, c, tex, sp, last: '' };
+  });
+  updateBoards();
+}
+function updateBoards() {
+  goalState().forEach((s, i) => {
+    const b = W.boards[i]; if (!b) return;
+    const key = `${s.v}|${s.done}|${s.ok}|${Math.floor(s.st.hold)}`;
+    if (key === b.last) return;
+    b.last = key;
+    const g = b.c.getContext('2d'), w = 512, h = 200;
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = s.done ? '#1f7a4a' : '#1d5c3c';
+    g.beginPath(); g.roundRect(6, 6, w - 12, h - 12, 22); g.fill();
+    g.strokeStyle = '#f2f4ef'; g.lineWidth = 7; g.beginPath(); g.roundRect(16, 16, w - 32, h - 32, 16); g.stroke();
+    g.fillStyle = '#ffffff'; g.font = '700 58px "Segoe UI", system-ui, sans-serif'; g.textBaseline = 'middle';
+    g.fillText(s.g.label, 40, 70);
+    g.font = '600 34px "Segoe UI", system-ui, sans-serif';
+    g.fillStyle = s.done ? '#b9f5cf' : s.ok ? '#bfe3ff' : '#ffd98a';
+    g.fillText(s.done ? '✓ Target reached' : `${s.v} / ${s.g.need} trips per min`, 40, 138);
+    // progress bar
+    const p = s.done ? 1 : s.ok ? s.st.hold / s.g.hold : s.v / s.g.need;
+    g.fillStyle = 'rgba(255,255,255,.18)'; g.fillRect(40, 166, w - 80, 8);
+    g.fillStyle = s.done ? '#7fe3aa' : s.ok ? '#59b7ff' : '#e3b23c'; g.fillRect(40, 166, (w - 80) * Math.min(1, p), 8);
+    b.tex.needsUpdate = true;
+  });
+}
+
 let toastT = 0;
 function toast(text, good = false) { const t = $('toast'); t.textContent = text; t.className = 'show' + (good ? ' good' : ''); toastT = 3.5; }
 const HINTS = {
   view: 'Left-drag or right-drag to move · Middle-drag to rotate & tilt · Wheel to zoom',
-  road: 'Click to start a road, click again to finish · C: curve · Page Up/Down: height · Esc or right-click: stop',
+  road: 'Click to start, click again to finish · Right-click to stop · C: curve · P: parallel · Shift: free angle',
   upgrade: 'Click a road to change it to the selected type · Click a one-way road of the same type to flip its direction',
   bulldoze: 'Click a road to remove it (your own roads refund 50%)',
+  roundabout: 'Click a junction to turn it into a roundabout',
+  control: 'Click a junction to switch its control: automatic → traffic lights → stop signs → give way',
 };
 function hint(text, warn = false) { const h = $('hint'); h.textContent = text; h.classList.toggle('warn', warn); }
 
 // ---------- toolbar ----------
+const MODES = { straight: ['╱', 'Straight'], curve: ['◠', 'Curve'], smooth: ['∿', 'Smooth'] };
+const CONTROLS = [undefined, 'lights', 'stop', 'yield'];
+const CONTROL_NAMES = { undefined: 'Automatic', lights: 'Traffic lights', stop: 'Stop signs', yield: 'Give way' };
 function setTool(t) {
   S.tool = t;
   document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
-  $('types').classList.toggle('off', t !== 'road' && t !== 'upgrade');
-  $('opts').classList.toggle('off', t !== 'road');
+  // only show what the tool needs
+  $('toolbar').classList.toggle('no-types', t !== 'road' && t !== 'upgrade');
+  $('toolbar').classList.toggle('no-opts', t !== 'road');
   canvas.style.cursor = t === 'view' ? 'grab' : 'crosshair';
   cancelDraw(); setHover(null);
   hint(HINTS[t]);
 }
-function setType(k) { S.type = k; document.querySelectorAll('[data-type]').forEach(b => b.classList.toggle('on', b.dataset.type === k)); lastMove && onMove(lastMove); }
-function setCurve(v) { S.curve = v; $('curveTxt').textContent = v ? 'Curve' : 'Straight'; $('curveIco').textContent = v ? '◠' : '╱'; $('curveBtn').classList.toggle('on', v); if (draw) draw.ctrl = null; }
-function setElev(v) { S.elev = Math.max(0, Math.min(ELEV_MAX, v)); $('elev').textContent = S.elev + ' m'; lastMove && onMove(lastMove); }
+function setType(k) { S.type = k; document.querySelectorAll('[data-type]').forEach(b => b.classList.toggle('on', b.dataset.type === k)); $('parBtn').classList.toggle('dim', TYPES[k].bwd > 0); lastMove && onMove(lastMove); }
+function setMode(m) { S.mode = m; $('curveIco').textContent = MODES[m][0]; $('curveTxt').textContent = MODES[m][1]; $('curveBtn').classList.toggle('on', m !== 'straight'); if (draw) draw.ctrl = null; lastMove && onMove(lastMove); }
+function setParallel(v) { S.parallel = v; $('parBtn').classList.toggle('on', v); if (draw && !draw.A.par !== !parallelOn()) cancelDraw(); lastMove && onMove(lastMove); }
+const parallelOn = () => S.parallel && TYPES[S.type].bwd === 0;
+function setElev(v) {
+  S.elev = Math.max(ELEV_MIN, Math.min(ELEV_MAX, v));
+  $('elev').textContent = (S.elev < 0 ? '−' + -S.elev : S.elev) + ' m';
+  $('elevLbl').textContent = S.elev <= -8 ? 'Tunnel' : S.elev < 0 ? 'Cutting' : S.elev > 0 ? 'Bridge' : 'Height';
+  lastMove && onMove(lastMove);
+}
 function setSpeed(v) { S.speed = v; document.querySelectorAll('[data-speed]').forEach(b => b.classList.toggle('on', +b.dataset.speed === v)); }
 function setHeat(v) {
   S.heat = v; $('heatBtn').classList.toggle('on', v);
   if (!v && W) for (const s of W.net.segs) W.net.setSegColor(s, WHITE);
 }
 document.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
-document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => setType(b.dataset.type));
+// a small top-down picture of each road: lanes, markings and the way traffic drives
+function roadIcon(t) {
+  const c = document.createElement('canvas'), S2 = 80; c.width = c.height = S2;
+  const g = c.getContext('2d'), n = t.fwd + t.bwd, lane = Math.min(17, 66 / (n + (t.median ? 0.5 : 0))), med = t.bwd ? (t.median ? lane * 0.45 : 2) : 0;
+  const w = (t.fwd + t.bwd) * lane + med + 6, x0 = (S2 - w) / 2;
+  g.fillStyle = t.family === 'hwy' ? '#3a3f47' : '#454a52';
+  g.beginPath(); g.roundRect(x0, 2, w, S2 - 4, 4); g.fill();
+  const edge = (x, col, wd = 1.6) => { g.fillStyle = col; g.fillRect(x - wd / 2, 4, wd, S2 - 8); };
+  const dash = x => { g.fillStyle = 'rgba(233,235,230,.8)'; for (let y = 6; y < S2 - 8; y += 14) g.fillRect(x - 0.8, y, 1.6, 7); };
+  const arrow = (x, up) => {
+    g.fillStyle = '#ffffff'; g.beginPath();
+    const y = S2 / 2, h = Math.min(26, lane * 2.2), hw = Math.min(5.5, lane * 0.36);
+    if (up) { g.moveTo(x, y - h / 2); g.lineTo(x + hw, y - h / 2 + 5); g.lineTo(x - hw, y - h / 2 + 5); }
+    else { g.moveTo(x, y + h / 2); g.lineTo(x + hw, y + h / 2 - 5); g.lineTo(x - hw, y + h / 2 - 5); }
+    g.fill(); const sw = Math.max(1.6, lane * 0.16); g.fillRect(x - sw / 2, up ? y - h / 2 + 4 : y - h / 2, sw, h - 4);
+  };
+  let x = x0 + 3;
+  edge(x, t.bwd ? '#e9ebe6' : '#e5b93b');
+  for (let i = 0; i < t.bwd; i++) { if (i) dash(x); arrow(x + lane / 2, false); x += lane; }
+  if (t.bwd) { if (t.median) { g.fillStyle = '#6fa04e'; g.fillRect(x + 0.5, 4, med - 1, S2 - 8); } else { edge(x + 0.2, '#e5b93b', 1); edge(x + med - 0.2, '#e5b93b', 1); } x += med; }
+  for (let i = 0; i < t.fwd; i++) { if (i) dash(x); arrow(x + lane / 2, true); x += lane; }
+  edge(x, '#e9ebe6');
+  if (t.family === 'hwy') { g.fillStyle = '#2f6fb3'; g.beginPath(); g.roundRect(S2 - 22, S2 - 18, 18, 14, 3); g.fill(); g.fillStyle = '#fff'; g.font = '700 10px system-ui'; g.textAlign = 'center'; g.fillText(t.speed > 25 ? '100' : '70', S2 - 13, S2 - 7.5); }
+  return c.toDataURL();
+}
+document.querySelectorAll('[data-type]').forEach(b => {
+  const img = document.createElement('img'); img.src = roadIcon(TYPES[b.dataset.type]); img.alt = '';
+  b.prepend(img);
+  b.onclick = () => setType(b.dataset.type);
+});
 document.querySelectorAll('[data-speed]').forEach(b => b.onclick = () => setSpeed(+b.dataset.speed));
-$('curveBtn').onclick = () => setCurve(!S.curve);
+$('curveBtn').onclick = () => setMode(S.mode === 'straight' ? 'curve' : S.mode === 'curve' ? 'smooth' : 'straight');
+$('parBtn').onclick = () => setParallel(!S.parallel);
 $('elevUp').onclick = () => setElev(S.elev + ELEV_STEP);
 $('elevDown').onclick = () => setElev(S.elev - ELEV_STEP);
 $('heatBtn').onclick = () => setHeat(!S.heat);
+$('restartBtn').onclick = () => W && startLevel(LEVELS.indexOf(W.level));
 $('undo').onclick = undo;
 $('menuBtn').onclick = showMenu;
 
@@ -198,14 +291,14 @@ function showMenu() {
 }
 function startLevel(i) {
   const L = LEVELS[i];
-  $('menu').classList.add('hidden');
+  $('menu').classList.add('hidden'); $('win').classList.add('hidden');
   $('loading').classList.remove('done');
   setTimeout(() => {
     loadLevel(L);
     $('loading').classList.add('done');
     $('introTitle').textContent = `${i + 1}. ${L.name}`;
     $('introBrief').textContent = L.brief;
-    $('introGoals').innerHTML = L.goals.map(g => `<li>${g.kind === 'trips' ? `${g.label}: ${g.count}` : `Keep traffic flow at ${Math.round(g.min * 100)}% or more for ${g.hold} seconds`}</li>`).join('') + `<li>Budget: ${fmt(L.budget)}</li>`;
+    $('introGoals').innerHTML = L.goals.map(g => `<li><b>${g.label}</b>${g.sub ? ` (${g.sub})` : ''}: ${g.need} trips per minute, held for ${g.hold} s</li>`).join('') + `<li>Budget: ${fmt(L.budget)}</li>`;
     $('introTip').textContent = 'Tip: ' + L.tip;
     $('intro').classList.remove('hidden');
     setSpeed(0);
@@ -223,27 +316,79 @@ const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 1, 6).transla
 stem.renderOrder = 19; stem.visible = false;
 const ctrlDot = new THREE.Mesh(new THREE.SphereGeometry(1.4, 12, 8), new THREE.MeshBasicMaterial({ color: '#ffd166', depthTest: false }));
 ctrlDot.renderOrder = 21; ctrlDot.visible = false;
-const arrow = new THREE.Mesh(new THREE.ConeGeometry(2.2, 5, 4).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, transparent: true, opacity: 0.9 }));
-arrow.renderOrder = 22; arrow.visible = false;
-scene.add(ring, stem, ctrlDot, arrow);
+const arrowGeo = new THREE.ConeGeometry(2.2, 5, 4).rotateX(Math.PI / 2), arrowMat = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, transparent: true, opacity: 0.9 });
+const arrows = [new THREE.Mesh(arrowGeo, arrowMat), new THREE.Mesh(arrowGeo, arrowMat)];
+for (const a of arrows) { a.renderOrder = 22; a.visible = false; }
+const bigRing = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 64), new THREE.MeshBasicMaterial({ color: '#59b7ff', transparent: true, opacity: 0.85, depthTest: false }));
+bigRing.rotation.x = -Math.PI / 2; bigRing.renderOrder = 20; bigRing.visible = false;
+const guide = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color: '#ffd166', transparent: true, opacity: 0.8, depthTest: false }));
+guide.renderOrder = 18; guide.visible = false;
+scene.add(ring, stem, ctrlDot, ...arrows, bigRing, guide);
 const previewMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.78, depthWrite: false });
-let preview = null, draw = null, lastEval = 0, lastMove = null;
+let previews = [], draw = null, lastEval = 0, lastMove = null, shiftDown = false;
 
-function snapAt(clientX, clientY) {
+function snapAt(clientX, clientY, raw = false) {
   const g = rig.groundAt(clientX, clientY);
   if (!g) return null;
-  // the cursor sits at the chosen height: project the ground hit up to that height
+  // the cursor sits at the chosen height: project the ground hit to that height
   let p = g;
-  if (S.elev > 0) {
+  if (S.elev !== 0) {
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(S.elev + DECK));
     const r = canvas.getBoundingClientRect(), rc = new THREE.Raycaster();
     rc.setFromCamera(new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1), camera);
     const hp = rc.ray.intersectPlane(plane, new THREE.Vector3());
     if (hp) p = hp;
   }
+  if (raw) return { kind: 'free', p: new THREE.Vector3(p.x, S.elev, p.z), par: true };
   const s = W.net.snap(p.x, p.z, 6 + rig.dist * 0.012, S.elev);
   if (s && (s.kind === 'node' || Math.abs(s.p.y - S.elev) < 2.5)) return s;
   return { kind: 'free', p: new THREE.Vector3(p.x, S.elev, p.z) };
+}
+
+// direction a road leaves its start point in, when it continues an existing road end
+function startDir(spec) {
+  if (spec.kind !== 'node' || spec.node.segs.length !== 1) return null;
+  const e = W.net.ends(spec.node)[0];
+  return { x: -e.dir.x, z: -e.dir.z };
+}
+// tangent of the existing road at a point snapped onto it
+function segTangent(spec) {
+  const s = spec.seg, n = s.xs.length, i = Math.round(spec.t * (n - 1)), i0 = Math.max(0, i - 1), i1 = Math.min(n - 1, i + 1);
+  const dx = s.xs[i1] - s.xs[i0], dz = s.zs[i1] - s.zs[i0], l = Math.hypot(dx, dz) || 1;
+  return { x: dx / l, z: dz / l };
+}
+
+// angle snapping: 15° steps, or along / across the road being continued
+function angleSnap(A, B) {
+  guide.visible = false;
+  if (shiftDown || B.kind !== 'free' || S.mode !== 'straight') return B;
+  const dx = B.p.x - A.p.x, dz = B.p.z - A.p.z, L = Math.hypot(dx, dz);
+  if (L < 8) return B;
+  const ang = Math.atan2(dz, dx), diff = a => Math.abs(Math.atan2(Math.sin(a - ang), Math.cos(a - ang)));
+  const strong = [];
+  const dir = draw.dir || (A.kind === 'seg' ? segTangent(A) : null);
+  if (dir) { const a0 = Math.atan2(dir.z, dir.x); strong.push(a0, a0 + Math.PI / 2, a0 - Math.PI / 2, a0 + Math.PI); }
+  let best = null, bd = 5 * Math.PI / 180;
+  for (const a of strong) if (diff(a) < bd) { bd = diff(a); best = a; }
+  if (best === null) { bd = 3 * Math.PI / 180; for (let k = 0; k < 24; k++) { const a = k * Math.PI / 12; if (diff(a) < bd) { bd = diff(a); best = a; } } }
+  if (best === null) return B;
+  const p = new THREE.Vector3(A.p.x + Math.cos(best) * L, B.p.y, A.p.z + Math.sin(best) * L);
+  const y = Math.max(A.p.y, B.p.y) + DECK + 0.8;
+  guide.geometry.setFromPoints([new THREE.Vector3(A.p.x, y, A.p.z), new THREE.Vector3(A.p.x + Math.cos(best) * (L + 120), y, A.p.z + Math.sin(best) * (L + 120))]);
+  guide.visible = true;
+  return { kind: 'free', p, par: B.par };
+}
+
+// the bend of the road being drawn (null = straight)
+function ctrlFor(A, B) {
+  if (S.mode === 'curve') return draw.ctrl;
+  if (S.mode === 'smooth' && draw.dir) {
+    const dx = B.p.x - A.p.x, dz = B.p.z - A.p.z, L2 = dx * dx + dz * dz, dot = dx * draw.dir.x + dz * draw.dir.z;
+    if (dot < Math.sqrt(L2) * 0.12) return { x: A.p.x + draw.dir.x * Math.sqrt(L2) * 0.5, z: A.p.z + draw.dir.z * Math.sqrt(L2) * 0.5 };
+    const k = L2 / (2 * dot);
+    return { x: A.p.x + draw.dir.x * k, z: A.p.z + draw.dir.z * k };
+  }
+  return null;
 }
 
 function ribbon(pts, w, y0 = 0.6) {
@@ -268,80 +413,123 @@ function ribbon(pts, w, y0 = 0.6) {
 function showRing(s) {
   if (!s) { ring.visible = stem.visible = false; return; }
   ring.visible = true;
-  ring.position.set(s.p.x, s.p.y + DECK + 0.6, s.p.z);
+  ring.position.set(s.p.x, Math.max(s.p.y, 0) + DECK + 0.6, s.p.z);
   ringMat.color.set(s.kind === 'node' ? '#4fd18b' : s.kind === 'seg' ? '#59b7ff' : '#ffffff');
-  stem.visible = s.p.y > 0.5;
-  if (stem.visible) { stem.position.set(s.p.x, 0, s.p.z); stem.scale.set(1, s.p.y + DECK, 1); }
+  stem.visible = Math.abs(s.p.y) > 0.5;
+  if (stem.visible) { stem.position.set(s.p.x, Math.min(0, s.p.y + DECK), s.p.z); stem.scale.set(1, Math.abs(s.p.y + DECK), 1); }
 }
 
-function updateDraw(B) {
+// the road(s) a click would build: one road, or a parallel pair
+function plans(A, B) {
+  const ctrl = ctrlFor(A, B);
+  if (!parallelOn()) return [{ A, B, ctrl }];
+  return planParallel(W.net, A.p, B.p, ctrl, S.type);
+}
+
+function updateDraw(B, force = false) {
   if (!draw || !draw.A) return;
-  let ctrl = draw.ctrl;
-  if (S.curve && !ctrl) { showPreview(draw.A.p, null, B.p, null); hint('Click to set the bend of the curve'); return; }
+  if (S.mode === 'curve' && !draw.ctrl) { showPreview([{ A: draw.A, B, ctrl: null }], null); hint('Click to set the bend of the curve'); return; }
   const now = performance.now();
-  if (now - lastEval < 60 && draw.ev) { showPreview(draw.A.p, ctrl, B.p, draw.ev); return; }
+  if (!force && now - lastEval < 60 && draw.evs) { showPreview(draw.plans, draw.evs); return; }
   lastEval = now;
-  const ev = evaluate(W.net, W.city, draw.A, B, ctrl, S.type);
-  draw.ev = ev;
-  showPreview(draw.A.p, ctrl, B.p, ev);
-  const money = ev.cost > W.money;
-  const info = `${Math.round(ev.length)} m · ${fmt(ev.cost)}` + (ev.demolish ? ` · demolishes ${ev.demolish} building${ev.demolish > 1 ? 's' : ''}` : '') + (ev.crossings.length ? ` · ${ev.crossings.length} new junction${ev.crossings.length > 1 ? 's' : ''}` : '') + (Math.abs(B.p.y - draw.A.p.y) > 0.1 ? ` · grade ${Math.round(Math.abs(B.p.y - draw.A.p.y) / ev.length * 100)}%` : '');
-  if (!ev.ok) hint(`${ev.reason}`, true);
+  const ps = plans(draw.A, B);
+  const evs = ps.map(p => evaluate(W.net, W.city, p.A, p.B, p.ctrl, S.type));
+  draw.plans = ps; draw.evs = evs; draw.B = B;
+  showPreview(ps, evs);
+  const bad = evs.find(e => !e.ok), cost = evs.reduce((a, e) => a + e.cost, 0), demo = evs.reduce((a, e) => a + e.demolish, 0), jn = evs.reduce((a, e) => a + e.crossings.length, 0);
+  const len = evs[0].length, money = cost > W.money;
+  const dy = Math.abs(B.p.y - draw.A.p.y);
+  const info = `${Math.round(len)} m${ps.length > 1 ? ' × 2' : ''} · ${fmt(cost)}` + (demo ? ` · demolishes ${demo} building${demo > 1 ? 's' : ''}` : '') + (jn ? ` · ${jn} new junction${jn > 1 ? 's' : ''}` : '') + (dy > 0.1 ? ` · grade ${Math.round(dy / len * 100)}%` : '') + (Math.min(draw.A.p.y, B.p.y) <= -7.5 ? ' · tunnel' : Math.min(draw.A.p.y, B.p.y) < 0 ? ' · cutting' : '');
+  if (bad) hint(bad.reason, true);
   else if (money) hint(`Not enough money · ${info}`, true);
   else hint(info);
-  draw.valid = ev.ok && !money;
+  draw.valid = !bad && !money;
+  draw.reason = bad ? bad.reason : money ? 'Not enough money' : '';
 }
 
-function showPreview(a, ctrl, b, ev) {
-  const c = ctrl || { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
-  const pts = [];
-  const n = 40;
-  for (let i = 0; i <= n; i++) { const t = i / n, u = 1 - t; pts.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: a.y + (b.y - a.y) * t, z: u * u * a.z + 2 * u * t * c.z + t * t * b.z }); }
-  if (preview) { scene.remove(preview); preview.geometry.dispose(); }
+function showPreview(ps, evs) {
+  for (const p of previews) { scene.remove(p); p.geometry.dispose(); }
+  previews = [];
   const t = TYPES[S.type];
   previewMat.map = W.net.mats[S.type].map;
-  previewMat.color.set(!ev || (ev.ok && ev.cost <= W.money) ? '#cfe9ff' : '#ff8a80');
+  const ok = !evs || (evs.every(e => e.ok) && evs.reduce((a, e) => a + e.cost, 0) <= W.money);
+  previewMat.color.set(ok ? '#cfe9ff' : '#ff8a80');
   previewMat.needsUpdate = true;
-  preview = new THREE.Mesh(ribbon(pts, typeWidth(t)), previewMat);
-  preview.renderOrder = 15;
-  scene.add(preview);
-  // direction arrow for one-way roads
-  arrow.visible = t.bwd === 0;
-  if (arrow.visible) {
-    const m = pts[Math.floor(n * 0.6)], m2 = pts[Math.floor(n * 0.6) + 1];
-    arrow.position.set(m.x, m.y + DECK + 1.2, m.z);
-    arrow.lookAt(m2.x, m2.y + DECK + 1.2, m2.z);
-  }
+  ps.forEach((pl, k) => {
+    const a = pl.A.p, b = pl.B.p, c = pl.ctrl || { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+    const pts = [], n = 40;
+    for (let i = 0; i <= n; i++) { const t2 = i / n, u = 1 - t2; pts.push({ x: u * u * a.x + 2 * u * t2 * c.x + t2 * t2 * b.x, y: Math.max(a.y + (b.y - a.y) * t2, -0.3), z: u * u * a.z + 2 * u * t2 * c.z + t2 * t2 * b.z }); }
+    const m = new THREE.Mesh(ribbon(pts, typeWidth(t)), previewMat);
+    m.renderOrder = 15; scene.add(m); previews.push(m);
+    const ar = arrows[k];
+    ar.visible = t.bwd === 0;
+    if (ar.visible) {
+      const p1 = pts[Math.floor(n * 0.6)], p2 = pts[Math.floor(n * 0.6) + 1];
+      ar.position.set(p1.x, p1.y + DECK + 1.2, p1.z);
+      ar.lookAt(p2.x, p2.y + DECK + 1.2, p2.z);
+    }
+  });
+  for (let k = ps.length; k < arrows.length; k++) arrows[k].visible = false;
 }
 
 function cancelDraw() {
   draw = null;
-  if (preview) { scene.remove(preview); preview.geometry.dispose(); preview = null; }
-  ctrlDot.visible = arrow.visible = false;
+  for (const p of previews) { scene.remove(p); p.geometry.dispose(); }
+  previews = [];
+  ctrlDot.visible = guide.visible = bigRing.visible = false;
+  for (const a of arrows) a.visible = false;
   showRing(null);
 }
 
-function onDrawClick(e) {
-  const s = snapAt(e.clientX, e.clientY);
-  if (!s) return;
-  if (!draw) { draw = { A: s, ctrl: null }; if (s.kind !== 'free') setElev(Math.round(s.p.y)); hint(S.curve ? 'Click to set the bend of the curve' : 'Click to place the end of the road'); return; }
-  if (S.curve && !draw.ctrl) { draw.ctrl = { x: s.p.x, z: s.p.z }; ctrlDot.visible = true; ctrlDot.position.set(s.p.x, (draw.A.p.y + s.p.y) / 2 + DECK + 1, s.p.z); return; }
-  lastEval = 0; updateDraw(s);
-  if (!draw.valid) { toast(draw.ev && !draw.ev.ok ? draw.ev.reason : 'Not enough money'); return; }
-  const before = W.money;
-  const r = place(W.net, W.city, draw.A, s, draw.ctrl, S.type, true);
-  W.money -= r.cost;
-  W.undo.push({ type: 'build', segs: r.segs, refund: r.cost });
+// ---------- undo: snapshots of the network ----------
+function pushUndo() {
+  W.undo.push({ snap: W.net.serialize(), money: W.money });
+  if (W.undo.length > 40) W.undo.shift();
+}
+function undo() {
+  const a = W.undo.pop();
+  if (!a) { hint('Nothing to undo'); return; }
+  cancelDraw(); setHover(null);
+  W.net.restore(a.snap);
+  W.money = a.money;
   refreshHud();
-  hint(`Built for ${fmt(before - W.money)}`);
-  // keep going from the end of the new road
-  const last = r.segs[r.segs.length - 1];
-  ctrlDot.visible = false;
-  if (last) draw = { A: { kind: 'node', node: last.b, p: last.b.p.clone() }, ctrl: null };
+  hint('Undone (demolished buildings stay demolished)');
+}
+
+function onDrawClick(e) {
+  let s = snapAt(e.clientX, e.clientY, parallelOn());
+  if (!s) return;
+  if (!draw) {
+    draw = { A: s, ctrl: null, dir: parallelOn() ? null : startDir(s) };
+    if (s.kind !== 'free') setElev(Math.round(s.p.y));
+    hint(S.mode === 'curve' ? 'Click to set the bend of the curve' : 'Click to place the end of the road');
+    return;
+  }
+  if (S.mode === 'curve' && !draw.ctrl) { draw.ctrl = { x: s.p.x, z: s.p.z }; ctrlDot.visible = true; ctrlDot.position.set(s.p.x, (draw.A.p.y + s.p.y) / 2 + DECK + 1, s.p.z); return; }
+  s = angleSnap(draw.A, s);
+  updateDraw(s, true);
+  if (!draw.valid) { toast(draw.reason); return; }
+  const before = W.money;
+  pushUndo();
+  let last = null, aux = false;
+  for (const pl of draw.plans) {
+    const r = place(W.net, W.city, pl.A, pl.B, pl.ctrl, S.type, true);
+    W.money -= r.cost; aux ||= r.aux;
+    last ||= r.segs[r.segs.length - 1];
+  }
+  refreshHud();
+  hint(`Built for ${fmt(before - W.money)}` + (aux ? ' · with an auxiliary lane for merging' : ''));
+  // keep going from the end of the new road, in the same direction
+  const c = draw.plans[0].ctrl ? (parallelOn() ? ctrlFor(draw.A, s) : draw.plans[0].ctrl) : draw.A.p;
+  let dx = s.p.x - c.x, dz = s.p.z - c.z; const l = Math.hypot(dx, dz) || 1;
+  const dir = { x: dx / l, z: dz / l };
+  ctrlDot.visible = false; guide.visible = false;
+  if (parallelOn()) draw = { A: { kind: 'free', p: s.p.clone(), par: true }, ctrl: null, dir };
+  else if (last) draw = { A: { kind: 'node', node: last.b, p: last.b.p.clone() }, ctrl: null, dir };
   else cancelDraw();
 }
 
-// ---------- upgrade & bulldoze ----------
+// ---------- upgrade, bulldoze, roundabout, junction control ----------
 const raycaster = new THREE.Raycaster();
 let hover = null;
 const WHITE = new THREE.Color(1, 1, 1), HOVER_RED = new THREE.Color(1.6, 0.45, 0.4), HOVER_BLUE = new THREE.Color(0.55, 0.8, 1.6);
@@ -359,6 +547,17 @@ function segUnder(clientX, clientY) {
   const hit = raycaster.intersectObjects(objs, false)[0];
   return hit ? hit.object.userData.seg : null;
 }
+function nodeUnder(clientX, clientY, minSegs) {
+  const g = rig.groundAt(clientX, clientY);
+  if (!g) return null;
+  let best = null, bd = 10 + rig.dist * 0.012;
+  for (const n of W.net.nodes) {
+    if (n.segs.length < minSegs) continue;
+    const d = Math.hypot(n.p.x - g.x, n.p.z - g.z);
+    if (d < bd) { bd = d; best = n; }
+  }
+  return best;
+}
 function removeSeg(seg) {
   const net = W.net, a = seg.a, b = seg.b;
   net.removeSegment(seg);
@@ -368,11 +567,10 @@ function removeSeg(seg) {
 }
 function bulldoze(seg) {
   const refund = seg.player ? seg.length * seg.type.cost * 0.5 : 0;
-  const rec = { type: 'remove', a: seg.a.p.clone(), b: seg.b.p.clone(), c: seg.c.clone(), key: seg.type.key, player: seg.player, refund };
+  pushUndo();
   setHover(null);
   removeSeg(seg);
   W.money += refund;
-  W.undo.push(rec);
   refreshHud();
   hint(refund ? `Removed · refund ${fmt(refund)}` : 'Removed');
 }
@@ -380,39 +578,41 @@ function upgrade(seg) {
   const net = W.net, nt = TYPES[S.type];
   const flip = seg.type.key === S.type;
   if (flip && nt.bwd > 0) { hint('Two-way roads have no direction to flip'); return; }
+  if (seg.type.family === 'ring') { hint('Bulldoze a roundabout to change it'); return; }
   const cost = flip ? 15000 : Math.max(0, seg.length * (nt.cost - seg.type.cost)) + seg.length * 200;
   if (cost > W.money) { toast('Not enough money'); return; }
-  const a = flip ? seg.b : seg.a, b = flip ? seg.a : seg.b, c = seg.c.clone(), player = seg.player, old = seg.type.key;
+  const a = flip ? seg.b : seg.a, b = flip ? seg.a : seg.b, c = seg.c.clone(), player = seg.player;
+  pushUndo();
   setHover(null);
   net.removeSegment(seg);
   const s2 = net.addSegment(a, b, S.type, c); s2.player = player || !flip;
   net.rebuild(new Set([a, b]));
   W.money -= cost;
-  W.undo.push({ type: 'upgrade', seg: s2, old, flip, refund: cost });
   refreshHud();
   hint(flip ? 'Direction flipped' : `Changed to ${nt.label} for ${fmt(cost)}`);
 }
-function nodeAt(p) {
-  const s = W.net.snap(p.x, p.z, 1.5, p.y);
-  return s && s.kind === 'node' ? s : { kind: 'free', p };
+function hoverNode(n, r, color) {
+  bigRing.visible = !!n;
+  if (!n) return;
+  bigRing.material.color.set(color);
+  bigRing.position.set(n.p.x, n.p.y + DECK + 0.7, n.p.z);
+  bigRing.scale.set(r, r, 1);
 }
-function undo() {
-  const a = W.undo.pop();
-  if (!a) { hint('Nothing to undo'); return; }
-  if (a.type === 'build') { for (const s of a.segs) if (W.net.segs.has(s)) removeSeg(s); W.money += a.refund; hint('Undone (demolished buildings stay demolished)'); }
-  else if (a.type === 'remove') {
-    const r = place(W.net, W.city, nodeAt(a.a), nodeAt(a.b), a.c, a.key, a.player);
-    W.money -= a.refund; hint('Road restored');
-    void r;
-  } else if (a.type === 'upgrade' && W.net.segs.has(a.seg)) {
-    const s = a.seg, net = W.net;
-    const na = a.flip ? s.b : s.a, nb = a.flip ? s.a : s.b, c = s.c.clone();
-    net.removeSegment(s);
-    net.addSegment(na, nb, a.old, c);
-    net.rebuild(new Set([na, nb]));
-    W.money += a.refund; hint('Undone');
-  }
-  refreshHud();
+function roundaboutHover(e) {
+  const n = nodeUnder(e.clientX, e.clientY, 2);
+  if (!n) { hoverNode(null); hint(HINTS.roundabout); return null; }
+  const p = roundaboutPlan(W.net, n);
+  hoverNode(n, p.R || 16, p.ok && p.cost <= W.money ? '#59b7ff' : '#ff6b5e');
+  hint(p.ok ? `Roundabout · ${fmt(p.cost)}` + (p.cost > W.money ? ' · not enough money' : '') : p.reason, !p.ok || p.cost > W.money);
+  return { n, p };
+}
+function controlHover(e) {
+  const n = nodeUnder(e.clientX, e.clientY, 3);
+  if (!n || n.ring) { hoverNode(null); hint(n?.ring ? 'Roundabouts always give way to traffic on the ring' : HINTS.control); return null; }
+  hoverNode(n, 14, '#ffd166');
+  const next = CONTROLS[(CONTROLS.indexOf(n.control) + 1) % CONTROLS.length];
+  hint(`${CONTROL_NAMES[n.control]} · click to switch to ${CONTROL_NAMES[next]}`);
+  return n;
 }
 
 // ---------- mouse ----------
@@ -421,6 +621,7 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('pointerdown', e => {
   if (!W) return;
   canvas.setPointerCapture(e.pointerId);
+  shiftDown = e.shiftKey;
   const g = rig.groundAt(e.clientX, e.clientY);
   if (e.button === 2 || (e.button === 0 && S.tool === 'view')) {
     if (g) drag = { kind: 'pan', grab: g, x: e.clientX, y: e.clientY, moved: false, button: e.button };
@@ -432,20 +633,42 @@ canvas.addEventListener('pointerdown', e => {
   if (S.tool === 'road') onDrawClick(e);
   else if (S.tool === 'bulldoze') { const s = segUnder(e.clientX, e.clientY); if (s) bulldoze(s); }
   else if (S.tool === 'upgrade') { const s = segUnder(e.clientX, e.clientY); if (s) upgrade(s); }
+  else if (S.tool === 'roundabout') {
+    const h = roundaboutHover(e);
+    if (!h) return;
+    if (!h.p.ok) { toast(h.p.reason); return; }
+    if (h.p.cost > W.money) { toast('Not enough money'); return; }
+    pushUndo();
+    const r = buildRoundabout(W.net, W.city, h.n);
+    W.money -= r.cost; refreshHud(); hoverNode(null);
+    hint(`Roundabout built for ${fmt(r.cost)}`);
+  } else if (S.tool === 'control') {
+    const n = controlHover(e);
+    if (!n) return;
+    pushUndo();
+    n.control = CONTROLS[(CONTROLS.indexOf(n.control) + 1) % CONTROLS.length];
+    W.net.rebuild(new Set([n]));
+    toast(`Junction: ${CONTROL_NAMES[n.control]}`, true);
+    controlHover(e);
+  }
 });
 function onMove(e) {
-  lastMove = { clientX: e.clientX, clientY: e.clientY };
+  lastMove = { clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey };
   if (!W) return;
+  shiftDown = !!e.shiftKey;
   if (drag?.kind === 'pan') {
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
     rig.panGrab(drag.grab, e.clientX, e.clientY); return;
   }
   if (drag?.kind === 'rotate') { rig.rotate(e.clientX - drag.x, e.clientY - drag.y); drag.x = e.clientX; drag.y = e.clientY; return; }
   if (S.tool === 'road') {
-    const s = snapAt(e.clientX, e.clientY);
+    let s = snapAt(e.clientX, e.clientY, parallelOn());
+    if (s && draw && !(S.mode === 'curve' && !draw.ctrl)) s = angleSnap(draw.A, s);
     showRing(s);
     if (s && draw) updateDraw(s);
   } else if (S.tool === 'bulldoze' || S.tool === 'upgrade') setHover(segUnder(e.clientX, e.clientY));
+  else if (S.tool === 'roundabout') roundaboutHover(e);
+  else if (S.tool === 'control') controlHover(e);
 }
 canvas.addEventListener('pointermove', onMove);
 canvas.addEventListener('pointerup', e => {
@@ -459,18 +682,20 @@ canvas.addEventListener('wheel', e => { e.preventDefault(); rig.zoom(e.deltaY, e
 addEventListener('keydown', e => {
   if (!W) return;
   const k = e.key.toLowerCase();
+  if (e.key === 'Shift' && lastMove) { shiftDown = true; onMove({ ...lastMove, shiftKey: true }); }
   if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); undo(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 'Escape') { cancelDraw(); hint(HINTS[S.tool]); }
-  if (k === '1') setTool('view');
-  if (k === '2') setTool('road');
-  if (k === '3') setTool('upgrade');
-  if (k === '4') setTool('bulldoze');
-  if (k === 'c') setCurve(!S.curve);
+  const tools = { 1: 'view', 2: 'road', 3: 'upgrade', 4: 'bulldoze', 5: 'roundabout', 6: 'control' };
+  if (tools[k]) setTool(tools[k]);
+  if (k === 'c') $('curveBtn').onclick();
+  if (k === 'p') setParallel(!S.parallel);
   if (k === 'h') setHeat(!S.heat);
   if (e.key === 'PageUp' || k === ']') { e.preventDefault(); setElev(S.elev + ELEV_STEP); }
   if (e.key === 'PageDown' || k === '[') { e.preventDefault(); setElev(S.elev - ELEV_STEP); }
   if (k === ' ') { e.preventDefault(); setSpeed(S.speed ? 0 : 1); }
 });
+addEventListener('keyup', e => { if (e.key === 'Shift' && lastMove && W) { shiftDown = false; onMove({ ...lastMove, shiftKey: false }); } });
 
 // ---------- loop ----------
 function resize() { renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
@@ -484,7 +709,8 @@ function frame(now) {
   if (W) {
     simAcc += dt * S.speed;
     let n = 0;
-    while (simAcc >= 0.05 && n++ < 12) { W.traffic.step(0.05); checkWin(0.05); simAcc -= 0.05; }
+    while (simAcc >= 0.05 && n++ < 12) { W.traffic.step(0.05); W.net.rail?.update(0.05, W.net); checkWin(0.05); simAcc -= 0.05; }
+    W.net.rail?.syncGates(W.net);
     if (n >= 12) simAcc = 0;
     W.traffic.render();
     for (const ev of W.traffic.events.splice(0)) toast(ev.text);
@@ -514,9 +740,8 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 
-setTool('road'); setType('ow1'); setCurve(false); setElev(0); setSpeed(1);
+setTool('road'); setType('ow1'); setMode('straight'); setParallel(false); setElev(0); setSpeed(1);
 requestAnimationFrame(frame);
 $('loading').classList.add('done');
 showMenu();
-window.__hf = { get W() { return W; }, S, rig, startLevel, LEVELS, setSpeed };
-void DEMOLISH_COST;
+window.__hf = { get W() { return W; }, S, rig, startLevel, LEVELS, setSpeed, setTool, setType, setMode, setParallel, setElev, undo, NAMES };

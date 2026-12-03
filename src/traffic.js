@@ -4,6 +4,10 @@ import * as THREE from 'three';
 import { pieceAt } from './network.js';
 
 const MAX_CARS = 1600;
+// seeded random numbers: the same level plays out the same way every time
+let rs = 1;
+export function seedRandom(n) { rs = (n >>> 0) || 1; }
+function rnd() { rs = (rs + 0x6D2B79F5) | 0; let t = Math.imul(rs ^ (rs >>> 15), 1 | rs); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
 const tmp = {}, tmp2 = {};
 
 // ---------- geometry ----------
@@ -122,8 +126,8 @@ export class Traffic {
     this.lightsVersion = -1;
     this.flows = []; this.zones = { home: [], work: [] };
     this.time = 0; this.nextId = 1;
-    this.stats = { done: 0, failed: 0, crashes: 0, flow: 1, tripTime: 0, perMin: 0, byFlow: {} };
-    this.doneTimes = [];
+    this.stats = { done: 0, failed: 0, crashes: 0, flow: 1, tripTime: 0, perMin: 0, byFlow: {}, rate: {} };
+    this.doneTimes = []; this.arrLog = [];
     this.ttTimer = 0; this.flowTimer = 0;
     this.events = [];
   }
@@ -170,7 +174,7 @@ export class Traffic {
 
   // ---------- demand ----------
   setDemand(flows, zones, externals) {
-    this.flows = flows.map(f => ({ ...f, acc: Math.random() }));
+    this.flows = flows.map(f => ({ ...f, acc: rnd() }));
     this.zones = zones;
     this.externals = externals; // name -> node
     for (const f of flows) this.stats.byFlow[f.id] = 0;
@@ -181,7 +185,7 @@ export class Traffic {
     if (!list || !list.length) return null;
     let tot = list.total;
     if (!tot) tot = list.total = list.reduce((a, z) => a + z.w, 0);
-    let r = Math.random() * tot;
+    let r = rnd() * tot;
     for (const z of list) { r -= z.w; if (r <= 0) return z.seg; }
     return list[list.length - 1].seg;
   }
@@ -197,8 +201,8 @@ export class Traffic {
       const seg = this.zoneEdge(spec);
       if (!seg || !this.net.segs.has(seg)) continue;
       const opts = [seg.fwd, seg.bwd].filter(Boolean);
-      const e = opts[Math.random() * opts.length | 0];
-      if (e && e.length > 20) return { edge: e, s: e.length * (0.25 + Math.random() * 0.35) };
+      const e = opts[rnd() * opts.length | 0];
+      if (e && e.length > 20) return { edge: e, s: e.length * (0.25 + rnd() * 0.35) };
     }
     return null;
   }
@@ -225,24 +229,24 @@ export class Traffic {
     const path = this.plan(o.edge, d.set, seed);
     if (!path) { this.stats.failed++; flow.failed = (flow.failed || 0) + 1; return; }
     // find a lane with room
-    const lanes = o.edge.lanes.slice().sort(() => Math.random() - 0.5);
+    const lanes = o.edge.lanes.slice().sort(() => rnd() - 0.5);
     let lane = null;
     for (const l of lanes) {
       if (l.cars.every(c => Math.abs(c.s - o.s) > 14)) { lane = l; break; }
     }
     if (!lane) return;
-    const r = Math.random();
+    const r = rnd();
     const kind = flow.kind || (r < 0.62 ? 'car' : r < 0.82 ? 'suv' : r < 0.9 ? 'van' : r < 0.935 ? 'truck' : r < 0.97 ? 'truck2' : 'bus');
     const K = KINDS[kind];
-    const aggr = Math.pow(Math.random(), 1.6); // most drivers calm, a few aggressive
+    const aggr = Math.pow(rnd(), 1.6); // most drivers calm, a few aggressive
     const car = {
       id: this.nextId++, kind, len: K.len, w: K.w, rear: K.rear,
       piece: lane, s: o.s, v: Math.min(lane.speed * 0.7, 12),
       a: K.a * (0.8 + aggr * 0.6), b: K.b, T: 1.7 - aggr * 0.8, s0: 2 + (1 - aggr) * 1.0,
-      vf: K.vf * (0.88 + aggr * 0.3 + (Math.random() - 0.5) * 0.08), aggr, seed,
+      vf: K.vf * (0.88 + aggr * 0.3 + (rnd() - 0.5) * 0.08), aggr, seed,
       path, pi: 0, ext: d.ext, dest: d.set, flow,
-      color: new THREE.Color(kind === 'bus' ? ['#e8ecef', '#2f6fb3', '#c8382f'][Math.random() * 3 | 0] : kind.startsWith('truck') ? ['#eeeeea', '#e2e2dc', '#b9bcc0', '#d8cfb8'][Math.random() * 4 | 0] : PAINT[Math.random() * PAINT.length | 0]),
-      nextConn: null, granted: false, wait: 0, stuck: 0, lc: null, lcTimer: Math.random() * 0.5, brake: false, crash: 0,
+      color: new THREE.Color(kind === 'bus' ? ['#e8ecef', '#2f6fb3', '#c8382f'][rnd() * 3 | 0] : kind.startsWith('truck') ? ['#eeeeea', '#e2e2dc', '#b9bcc0', '#d8cfb8'][rnd() * 4 | 0] : PAINT[rnd() * PAINT.length | 0]),
+      nextConn: null, granted: false, wait: 0, stuck: 0, lc: null, lcTimer: rnd() * 0.5, brake: false, crash: 0,
       born: this.time, planned: this.time, distract: 0, acc: 0,
     };
     this.insert(lane, car);
@@ -270,7 +274,7 @@ export class Traffic {
   onEnterLane(car) {
     const lane = car.piece, e = lane.edge;
     if (car.nextConn) car.nextConn.reserved.delete(car);
-    car.nextConn = null; car.granted = false; car.need = null;
+    car.nextConn = null; car.granted = false; car.need = null; car.stopped = false;
     if (car.pi >= car.path.length - 1) return;
     let nextEdge = car.path[car.pi + 1];
     // GPS: re-plan now and then, or when the planned road no longer exists
@@ -295,6 +299,16 @@ export class Traffic {
     const net = this.net;
     const cannotStop = car.v * car.v / (2 * 6) > toEnd + 0.5;
     if (!net.signalGo(C.node, C.inEdge)) return cannotStop;
+    if (C.stop && !car.stopped) {                                             // stop sign: full stop at the line first
+      if (car.v < 0.4 && toEnd < 6) { car.stopped = true; car.wait = 0; } else return false;
+    }
+    if (C.stop || C.yield) {                                                  // give way to the main road
+      for (const D of C.conflicts) {
+        if (D.stop || D.yield) continue;
+        const F = D.from.cars[0];
+        if (F && F.nextConn === D && (D.from.length - F.s) / Math.max(F.v, 0.5) < 6 && car.wait < 25) return false;
+      }
+    }
     const T = C.to, last = T.cars[T.cars.length - 1];
     if (last && last.s < car.len + 2.5 && last.v < 3) return false;          // don't block the box
     if (C.cars.length + C.reserved.size >= Math.max(1, Math.floor(C.length / 8))) return false;
@@ -338,6 +352,8 @@ export class Traffic {
 
   accel(car, k) {
     const p = car.piece;
+    // the junction ahead was rebuilt (a road was built or removed): pick the new connection
+    if (!p.isConn && car.nextConn && car.nextConn.dead) this.onEnterLane(car);
     if (car.crash > 0) return -9;
     let v0 = p.speed * car.vf;
     if (car.distract > 0) v0 *= 0.45;
@@ -346,12 +362,21 @@ export class Traffic {
     const nxt = p.isConn ? p.to : car.nextConn;
     if (nxt) { const vn = nxt.speed * car.vf; if (vn < v0) v0 = Math.min(v0, Math.sqrt(vn * vn + 2 * 1.5 * Math.max(0, toEnd))); }
     let [gap, lv] = this.leaderOf(car, k);
+    if (!p.isConn && p.rail && this.net.rail) {                             // level crossing: stop at the gate
+      for (const r of p.rail) {
+        const d = r.s - 6 - car.s;
+        if (d > -1 && d < 140 && this.net.rail.closed(r.param) && !(car.v * car.v / 12 > d + 2 && d < 4)) { if (d < gap) { gap = Math.max(0.1, d); lv = 0; } }
+      }
+    }
     if (!p.isConn) {
       const atDest = car.pi >= car.path.length - 1;
       if (!atDest) {
         let stop = false;
         if (!car.nextConn) stop = true;
-        else if (!car.granted) {
+        else if (!car.granted && k > 0) {
+          // only the front car of a lane may claim the junction; the others queue behind it
+          if (car.nextConn.reserved.has(car)) car.nextConn.reserved.delete(car);
+        } else if (!car.granted) {
           const check = Math.max(25, car.v * car.v / (2 * 2.2) + 12);
           if (toEnd < check) {
             car.granted = this.canEnter(car, car.nextConn, toEnd);
@@ -407,7 +432,7 @@ export class Traffic {
         if (car.v < 3) continue;
       }
       // a forced, squeezed lane change by an aggressive driver can end in a fender-bender
-      if (mandatory && F && gapF < 2.2 && F.v - car.v > 3 && Math.random() < 0.25 * car.aggr) {
+      if (mandatory && F && gapF < 2.2 && F.v - car.v > 3 && rnd() < 0.25 * car.aggr) {
         car.crash = F.crash = 30; this.stats.crashes++;
         this.events.push({ t: this.time, text: 'Accident! A late lane change caused a crash', x: lane.pts[0], car });
       }
@@ -416,10 +441,10 @@ export class Traffic {
       car.piece = T; car.s = s2;
       this.insert(T, car);
       this.onEnterLane(car);
-      car.lcTimer = 3 + Math.random() * 3;
+      car.lcTimer = 3 + rnd() * 3;
       return;
     }
-    if (!mandatory) car.lcTimer = 1 + Math.random();
+    if (!mandatory) car.lcTimer = 1 + rnd();
   }
 
   // ---------- simulation step ----------
@@ -464,7 +489,7 @@ export class Traffic {
       if (car.dead) continue;
       if (car.crash > 0) { car.crash -= dt; car.v = 0; continue; }
       if (car.distract > 0) car.distract -= dt;
-      else if (Math.random() < 0.0015 * dt * (1 + car.aggr)) car.distract = 1 + Math.random() * 1.5; // phone check → phantom jams
+      else if (rnd() < 0.0015 * dt * (1 + car.aggr)) car.distract = 1 + rnd() * 1.5; // phone check → phantom jams
       const nv = Math.max(0, car.v + car.acc * dt);
       car.brake = car.acc < -1.2 || (nv < 0.5 && car.v < 0.5);
       car.s += (car.v + nv) * 0.5 * dt;
@@ -480,7 +505,7 @@ export class Traffic {
         const lane = car.piece;
         if (car.wait > 40 || car.lost) {
           if (lane.outs.length && !car.lost) {
-            const c = lane.outs[Math.random() * lane.outs.length | 0];
+            const c = lane.outs[rnd() * lane.outs.length | 0];
             const rest = this.plan(c.to.edge, car.dest, car.seed);
             if (rest) { car.path = [lane.edge, ...rest]; car.pi = 0; car.planned = this.time; car.wait = 0; this.onEnterLane(car); continue; }
           }
@@ -515,6 +540,10 @@ export class Traffic {
       this.stats.cars = this.cars.length;
       while (this.doneTimes.length && this.doneTimes[0] < this.time - 60) this.doneTimes.shift();
       this.stats.perMin = this.doneTimes.length;
+      while (this.arrLog.length && this.arrLog[0][0] < this.time - 60) this.arrLog.shift();
+      const rate = {};
+      for (const [, to, id] of this.arrLog) { rate[to] = (rate[to] || 0) + 1; rate['#' + id] = (rate['#' + id] || 0) + 1; }
+      this.stats.rate = rate;
     }
   }
 
@@ -551,7 +580,10 @@ export class Traffic {
     this.doneTimes.push(this.time);
     const tt = this.time - car.born;
     this.stats.tripTime = this.stats.tripTime ? this.stats.tripTime * 0.95 + tt * 0.05 : tt;
-    if (car.flow) this.stats.byFlow[car.flow.id] = (this.stats.byFlow[car.flow.id] || 0) + 1;
+    if (car.flow) {
+      this.stats.byFlow[car.flow.id] = (this.stats.byFlow[car.flow.id] || 0) + 1;
+      this.arrLog.push([this.time, car.flow.to, car.flow.id]);
+    }
     this.removeCar(car);
   }
 

@@ -23,6 +23,7 @@
     <button data-speed="4">4×</button>
     <span class="sep"></span>
     <button id="heatBtn" title="Traffic heat map (H)">Heat map</button>
+    <button id="restartBtn" title="Restart this level">↻</button>
     </div>
 
   </div>
@@ -46,26 +47,31 @@
       <button data-tool="road" title="Build road (2)"><i>━</i>Road</button>
       <button data-tool="upgrade" title="Change a road to the selected type, or flip a one-way road (3)"><i>⇄</i>Upgrade</button>
       <button data-tool="bulldoze" title="Remove road (4)"><i>✖</i>Bulldoze</button>
+      <button data-tool="roundabout" title="Turn a junction into a roundabout (5)"><i>↻</i>Roundabout</button>
+      <button data-tool="control" title="Junction control: auto, traffic lights, stop signs, give way (6)"><i>⚑</i>Junction</button>
     </div>
-    <span class="sep"></span>
+    <span class="sep road-only"></span>
     <div class="grp" id="types">
       <div class="col"><small>Two-way</small><div>
-        <button data-type="st2" title="Street · 2 lanes · 50 km/h">Street</button>
-        <button data-type="av4" title="Avenue · 4 lanes · 60 km/h">Avenue</button>
+        <button data-type="st2" title="Street · 1 lane each way · 50 km/h">Street</button>
+        <button data-type="as3" title="Street 2+1 · two lanes forward, one back · 50 km/h">2+1</button>
+        <button data-type="av4" title="Avenue · 2 lanes each way · 60 km/h">Avenue</button>
+        <button data-type="av6" title="Boulevard · 3 lanes each way · 60 km/h">Blvd</button>
       </div></div>
       <div class="col"><small>One-way</small><div>
         <button data-type="ow1" title="Ramp · 1 lane · 70 km/h">Ramp</button>
         <button data-type="ow2" title="Ramp · 2 lanes · 70 km/h">Ramp 2</button>
-        <button data-type="ow3" title="Highway · 3 lanes · 100 km/h">Highway</button>
+        <button data-type="ow3" title="Highway · 3 lanes · 100 km/h">Hwy 3</button>
         <button data-type="ow4" title="Highway · 4 lanes · 100 km/h">Hwy 4</button>
       </div></div>
     </div>
-    <span class="sep"></span>
+    <span class="sep build-only"></span>
     <div class="grp" id="opts">
-      <button id="curveBtn" title="Straight or curved road (C)"><i id="curveIco">╱</i><span id="curveTxt">Straight</span></button>
+      <button id="curveBtn" title="Straight, curve (click the bend) or smooth (continues the road you start from) (C)"><i id="curveIco">╱</i><span id="curveTxt">Straight</span></button>
+      <button id="parBtn" title="Parallel: draw both directions of a one-way pair at once (P)"><i>⇉</i>Parallel</button>
       <div class="elev">
         <button id="elevDown" title="Lower (Page Down or [)">▼</button>
-        <div><small>Height</small><b id="elev">0 m</b></div>
+        <div><small id="elevLbl">Height</small><b id="elev">0 m</b></div>
         <button id="elevUp" title="Raise (Page Up or ])">▲</button>
       </div>
     </div>

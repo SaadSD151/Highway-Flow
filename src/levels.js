@@ -17,11 +17,14 @@ function highwayZ(net, city, x, z0, z1, names, gap = 11) {
 
 const STADIUM = { x: 450, z: 270, w: 180, d: 180 };
 
+// Display names for trip ends (used on the goal list and the 3D signboards).
+export const NAMES = { W: 'Westbury', E: 'Eastgate', N: 'Northfield', S: 'Southport', work: 'Downtown', home: 'Suburbs', stadium: 'Stadium', WB: 'Westbury' };
+
 export const LEVELS = [
   {
     id: 'first-exit', name: 'First Exit',
-    brief: 'A busy highway runs past the north edge of the city, but there is no way off it. Drivers heading downtown have nowhere to go. Build an exit and an entrance.',
-    tip: 'Use the Ramp road (one-way) to leave the highway: click on the highway, then click on a city street.',
+    brief: 'A busy highway runs past the north edge of the city, but there is no way off it. Drivers from Westbury and Eastgate heading downtown have nowhere to go. Build an exit and an entrance.',
+    tip: 'Pick Ramp, click on the highway, then click on a city street. A deceleration lane is added for you. Do the same in the other direction for the entrance.',
     budget: 6_000_000, start: { x: 0, z: -560, dist: 520 },
     setup(net, city) { return highwayX(net, city, -756, -1250, 1250, ['W', 'E']); },
     flows: [
@@ -31,14 +34,14 @@ export const LEVELS = [
       { id: 'city', from: 'home', to: 'work', rate: 40 },
     ],
     goals: [
-      { kind: 'trips', flows: ['wc', 'ec'], count: 40, label: 'Highway drivers reach the city' },
-      { kind: 'flow', min: 0.6, hold: 40, label: 'Traffic flow' },
+      { kind: 'rate', flows: ['wc', 'ec'], need: 12, hold: 30, label: 'Downtown', sub: 'from the highway', at: [0, 40, -300] },
+      { kind: 'rate', flows: ['cw', 'ce'], need: 7, hold: 30, label: 'Highway', sub: 'from the suburbs', at: [0, 40, -700] },
     ],
   },
   {
     id: 'merge-mayhem', name: 'Merge Mayhem',
     brief: 'The morning rush pours out of the suburbs onto a short on-ramp. Ramp drivers have to squeeze into the highway and everything backs up into the city.',
-    tip: 'Give merging traffic its own lane: a 4-lane highway piece after the ramp lets cars merge gradually. Or add a second on-ramp.',
+    tip: 'Rebuild the on-ramp: bulldoze it and draw it again. Your ramp gets a long acceleration lane. A second entrance further east helps too.',
     budget: 5_000_000, start: { x: 120, z: -640, dist: 380 },
     setup(net, city) {
       // highway with a ready-made exit and a short on-ramp
@@ -53,14 +56,13 @@ export const LEVELS = [
       { id: 'city', from: 'home', to: 'work', rate: 30 },
     ],
     goals: [
-      { kind: 'trips', flows: ['ce'], count: 80, label: 'Commuters get onto the highway' },
-      { kind: 'flow', min: 0.64, hold: 45, label: 'Traffic flow' },
+      { kind: 'rate', flows: ['ce'], need: 20, hold: 30, label: 'Eastgate', sub: 'commuters from the suburbs', at: [700, 40, -756] },
     ],
   },
   {
     id: 'stadium-night', name: 'Stadium Night',
     brief: 'The final whistle just blew. Thousands of fans are leaving the stadium, and the highway on the east side has no connection to it.',
-    tip: 'Fans need a fast route to the highway in both directions. A diamond interchange is a good start.',
+    tip: 'Fans need a fast route to the highway in both directions. A diamond interchange with roundabouts (tool 5) works well, or try ramps and a bridge.',
     budget: 9_000_000, start: { x: 600, z: 250, dist: 560 },
     stadium: STADIUM,
     setup(net, city) { return highwayZ(net, city, 770, -1250, 1250, ['N', 'S']); },
@@ -71,14 +73,14 @@ export const LEVELS = [
       { id: 'city', from: 'home', to: 'work', rate: 24 },
     ],
     goals: [
-      { kind: 'trips', flows: ['sn', 'ss'], count: 150, label: 'Fans reach the highway' },
-      { kind: 'flow', min: 0.55, hold: 40, label: 'Traffic flow' },
+      { kind: 'rate', flows: ['sn'], need: 14, hold: 30, label: 'Northfield', sub: 'fans heading north', at: [770, 40, -150] },
+      { kind: 'rate', flows: ['ss'], need: 14, hold: 30, label: 'Southport', sub: 'fans heading south', at: [770, 40, 650] },
     ],
   },
   {
     id: 'crossroads', name: 'Crossroads',
     brief: 'Two highways meet at a traffic light. Trucks idle for minutes in both directions. Turn this crossing into a real interchange.',
-    tip: 'Bulldoze one highway near the crossing and rebuild it as a bridge (raise it with the ▲ button), then add ramps for turning traffic.',
+    tip: 'Bulldoze one highway around the crossing and rebuild it with Parallel on (P) as a bridge (raise it with ▲) or a tunnel (lower it with ▼). Ramps for turning traffic are a bonus.',
     budget: 30_000_000, start: { x: 780, z: -780, dist: 520 },
     setup(net, city) {
       const a = highwayX(net, city, -790, -1250, 1250, ['W', 'E']);
@@ -86,20 +88,41 @@ export const LEVELS = [
       return { ...a, ...b };
     },
     flows: [
-      { id: 'we', from: 'W', to: 'E', rate: 30 }, { id: 'ew', from: 'E', to: 'W', rate: 30 },
-      { id: 'ns', from: 'N', to: 'S', rate: 30 }, { id: 'sn', from: 'S', to: 'N', rate: 30 },
-      { id: 'ws', from: 'W', to: 'S', rate: 8 }, { id: 'ne', from: 'N', to: 'E', rate: 8 },
+      { id: 'we', from: 'W', to: 'E', rate: 56 }, { id: 'ew', from: 'E', to: 'W', rate: 56 },
+      { id: 'ns', from: 'N', to: 'S', rate: 56 }, { id: 'sn', from: 'S', to: 'N', rate: 56 },
+      { id: 'ws', from: 'W', to: 'S', rate: 8 }, { id: 'en', from: 'E', to: 'N', rate: 8 },
       { id: 'city', from: 'home', to: 'work', rate: 24 },
     ],
     goals: [
-      { kind: 'flow', min: 0.72, hold: 60, label: 'Traffic flow' },
-      { kind: 'trips', flows: ['we', 'ew', 'ns', 'sn'], count: 200, label: 'Through trips' },
+      { kind: 'rate', flows: ['we', 'ew'], need: 88, hold: 30, label: 'East–West', sub: 'through trips', at: [500, 40, -790] },
+      { kind: 'rate', flows: ['ns', 'sn'], need: 88, hold: 30, label: 'North–South', sub: 'through trips', at: [790, 40, -500] },
+    ],
+  },
+  {
+    id: 'level-crossing', name: 'Level Crossing',
+    brief: 'Westbury sits across a busy freight line, and its only road into the city crosses the tracks at ground level. Every long freight train shuts the gates and the queue reaches back into town.',
+    tip: 'Bulldoze the avenue where it crosses the tracks and rebuild it over them (raise to 8 m) or under them (lower to −8 m). Roads need 6 m of clearance from the railway.',
+    budget: 7_000_000, start: { x: -760, z: -180, dist: 480 },
+    rail: { points: [[-745, -1300], [-745, 1300]], period: 46, cars: 20, speed: 16, offset: 30 },
+    setup(net, city) {
+      chain(net, city, [[-1250, -180], [-630, 0, 0, [-900, 0]]], 'av4', { external: true });
+      // where it meets the city the avenue is the main road: side streets give way
+      const sp = net.snap(-630, 0, 2);
+      if (sp?.kind === 'node') { sp.node.control = 'yield'; net.rebuild(new Set([sp.node])); }
+      return { WB: [-1250, -180, -1250, -180] };
+    },
+    flows: [
+      { id: 'wb', from: 'WB', to: 'work', rate: 24 }, { id: 'bw', from: 'home', to: 'WB', rate: 12 },
+      { id: 'city', from: 'home', to: 'work', rate: 20 },
+    ],
+    goals: [
+      { kind: 'rate', flows: ['wb'], need: 17, hold: 30, label: 'Downtown', sub: 'commuters from Westbury', at: [-400, 40, -120] },
     ],
   },
   {
     id: 'sandbox', name: 'Sandbox',
     brief: 'Big budget, two highways, no goals. Build the interchange of your dreams.',
-    tip: 'Press H to see the traffic heat map.',
+    tip: 'Press H to see the traffic heat map. Tool 6 sets junction control: lights, stop signs or give way.',
     budget: 200_000_000, start: { x: 300, z: -400, dist: 900 },
     setup(net, city) {
       const a = highwayX(net, city, -790, -1250, 1250, ['W', 'E']);

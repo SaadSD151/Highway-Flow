@@ -62,6 +62,13 @@ function makeGroundTexture() {
   return t;
 }
 
+// ground that road cuttings can open up (they mark the stencil buffer first)
+function holeable(m) {
+  Object.assign(m, { stencilWrite: true, stencilWriteMask: 0, stencilRef: 1, stencilFunc: THREE.NotEqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
+  return m;
+}
+
 export function buildCity(parent, maxAniso, opts = {}) {
   const scene = new THREE.Group(); parent.add(scene);
   const r = rng(opts.seed || 20261203);
@@ -72,6 +79,7 @@ export function buildCity(parent, maxAniso, opts = {}) {
   const groundTex = makeGroundTexture(); groundTex.anisotropy = maxAniso;
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 }));
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
+  holeable(ground.material);
   scene.add(ground);
 
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
@@ -133,7 +141,7 @@ export function buildCity(parent, maxAniso, opts = {}) {
 
   // sidewalks / park lawns
   const slabGeo = new THREE.BoxGeometry(1, 0.3, 1); slabGeo.translate(0, 0.15, 0);
-  const slabs = new THREE.InstancedMesh(slabGeo, new THREE.MeshStandardMaterial({ roughness: 0.9 }), blocks.length);
+  const slabs = new THREE.InstancedMesh(slabGeo, holeable(new THREE.MeshStandardMaterial({ roughness: 0.9 })), blocks.length);
   const col = new THREE.Color();
   blocks.forEach((b, i) => {
     slabs.setMatrixAt(i, m4.compose(new THREE.Vector3(b.x, 0, b.z), q.identity(), new THREE.Vector3(b.s, 1, b.s)));
@@ -191,13 +199,13 @@ export function buildCity(parent, maxAniso, opts = {}) {
     let nb = 0;
     for (const b of all) {
       if (b.gone) continue;
-      if (!points.some(p => p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) continue;
+      if (!points.some(p => p.y > -7 && p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) continue;
       b.gone = true; nb++; b.h = 0;
       bmesh.setMatrixAt(b.i, zero);
       if (b.ri !== undefined) roofs.setMatrixAt(b.ri, zero);
     }
     for (const t of trees) {
-      if (t.gone || !points.some(p => p.y < 10 && near(p, t.x, t.z, 1.5, 1.5, halfWidth))) continue;
+      if (t.gone || !points.some(p => p.y > -7 && p.y < 10 && near(p, t.x, t.z, 1.5, 1.5, halfWidth))) continue;
       t.gone = true;
       trunks.setMatrixAt(t.i, zero); crowns.setMatrixAt(t.i, zero);
     }
@@ -207,7 +215,7 @@ export function buildCity(parent, maxAniso, opts = {}) {
   }
   function countAlong(points, halfWidth) {
     let n = 0;
-    for (const b of all) if (!b.gone && points.some(p => p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) n++;
+    for (const b of all) if (!b.gone && points.some(p => p.y > -7 && p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) n++;
     return n;
   }
 
