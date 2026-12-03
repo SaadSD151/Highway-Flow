@@ -246,7 +246,7 @@ function snapAt(clientX, clientY) {
   return { kind: 'free', p: new THREE.Vector3(p.x, S.elev, p.z) };
 }
 
-function ribbon(pts, w, y0 = 0.25) {
+function ribbon(pts, w, y0 = 0.6) {
   const pos = [], uv = [], idx = [];
   let v = 0;
   for (let i = 0; i < pts.length; i++) {

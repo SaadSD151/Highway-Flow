@@ -7,27 +7,91 @@ const MAX_CARS = 1600;
 const tmp = {}, tmp2 = {};
 
 // ---------- geometry ----------
-function boxes(list) {
-  const pos = [], nor = [], idx = [];
-  for (const b of list) {
-    const g = new THREE.BoxGeometry(b[0], b[1], b[2]); g.translate(b[3] || 0, b[4], b[5] || 0);
-    const o = pos.length / 3;
+// Each part: [w, h, l, x, y, z, colour]. 'B' = body (takes the car's paint), others are fixed.
+// Final colour = vertex colour × instance colour, so fixed parts use dark/neutral values.
+const GLASS = [0.07, 0.09, 0.12], TYRE = [0.05, 0.05, 0.055], TRIM = [0.16, 0.16, 0.17], LIGHT = [3, 3, 2.6], CHROME = [0.55, 0.56, 0.58];
+function parts(list) {
+  const pos = [], nor = [], col = [], idx = [];
+  for (const [w, h, l, x, y, z, c] of list) {
+    const g = new THREE.BoxGeometry(w, h, l); g.translate(x, y, z);
+    const o = pos.length / 3, rgb = c === 'B' || !c ? [1, 1, 1] : c;
     pos.push(...g.attributes.position.array); nor.push(...g.attributes.normal.array);
+    for (let i = 0; i < g.attributes.position.count; i++) col.push(...rgb);
     for (const i of g.index.array) idx.push(i + o);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   g.setIndex(idx);
   return g;
 }
-// [width, height, length, x, y, z]; cars face +z
+const wheels = (w, l, r, front, back) => [front, back].flatMap(z => [[0.28, r * 2, r * 2, -w / 2 + 0.1, r, z, TYRE], [0.28, r * 2, r * 2, w / 2 - 0.1, r, z, TYRE]]);
+function sedan(L, W, H) {
+  return parts([
+    [W, 0.62, L, 0, 0.62, 0, 'B'],                               // lower body
+    [W - 0.12, 0.5, L * 0.48, 0, 1.17, -L * 0.06, GLASS],        // glasshouse
+    [W - 0.22, 0.08, L * 0.4, 0, 1.45, -L * 0.07, 'B'],          // roof
+    [W - 0.3, 0.06, L * 0.2, 0, 0.94, L * 0.33, 'B'],            // hood line
+    [W + 0.02, 0.18, 0.12, 0, 0.42, L / 2, TRIM],                // front bumper
+    [W + 0.02, 0.18, 0.12, 0, 0.42, -L / 2, TRIM],               // rear bumper
+    [0.36, 0.12, 0.05, -W / 2 + 0.3, 0.75, L / 2 + 0.01, LIGHT], [0.36, 0.12, 0.05, W / 2 - 0.3, 0.75, L / 2 + 0.01, LIGHT],
+    ...wheels(W, L, 0.33, L * 0.32, -L * 0.32),
+  ]);
+}
+function suv(L, W) {
+  return parts([
+    [W, 0.85, L, 0, 0.75, 0, 'B'],
+    [W - 0.1, 0.62, L * 0.62, 0, 1.47, -L * 0.1, GLASS],
+    [W - 0.16, 0.1, L * 0.58, 0, 1.82, -L * 0.1, 'B'],
+    [W + 0.04, 0.22, 0.14, 0, 0.5, L / 2, TRIM], [W + 0.04, 0.22, 0.14, 0, 0.5, -L / 2, TRIM],
+    [0.38, 0.14, 0.05, -W / 2 + 0.3, 0.95, L / 2 + 0.01, LIGHT], [0.38, 0.14, 0.05, W / 2 - 0.3, 0.95, L / 2 + 0.01, LIGHT],
+    ...wheels(W, L, 0.38, L * 0.32, -L * 0.32),
+  ]);
+}
+function van(L, W) {
+  return parts([
+    [W, 1.75, L * 0.82, 0, 1.25, -L * 0.09, 'B'],                // cargo box
+    [W, 1.0, L * 0.2, 0, 0.85, L * 0.4, 'B'],                    // nose
+    [W - 0.1, 0.62, 0.1, 0, 1.75, L * 0.32, GLASS],              // windscreen
+    [W + 0.01, 0.5, 0.9, 0, 1.75, L * 0.22, GLASS],              // side windows
+    [W + 0.04, 0.22, 0.14, 0, 0.45, L / 2, TRIM],
+    [0.36, 0.14, 0.05, -W / 2 + 0.3, 0.9, L / 2 + 0.01, LIGHT], [0.36, 0.14, 0.05, W / 2 - 0.3, 0.9, L / 2 + 0.01, LIGHT],
+    ...wheels(W, L, 0.36, L * 0.33, -L * 0.3),
+  ]);
+}
+function truck(cab) {
+  return parts([
+    [2.45, 2.2, 2.3, 0, 1.9, 4.75, cab],                         // cab
+    [2.3, 0.85, 0.1, 0, 2.45, 5.91, GLASS],                      // windscreen
+    [2.47, 0.6, 1.0, 0, 2.45, 5.1, GLASS],                       // side windows
+    [2.45, 0.7, 0.9, 0, 3.35, 4.4, cab],                         // roof fairing
+    [2.5, 0.35, 0.16, 0, 0.75, 5.95, CHROME],                    // grille bumper
+    [0.4, 0.16, 0.05, -0.9, 1.1, 5.92, LIGHT], [0.4, 0.16, 0.05, 0.9, 1.1, 5.92, LIGHT],
+    [2.5, 3.0, 9.0, 0, 2.3, -1.15, 'B'],                         // trailer (paint)
+    [2.2, 0.4, 11.8, 0, 0.6, 0, TRIM],                           // chassis
+    ...wheels(2.4, 12, 0.5, 4.6, -3.4), ...wheels(2.4, 12, 0.5, -4.6, 2.6),
+  ]);
+}
+function bus() {
+  return parts([
+    [2.55, 2.6, 12, 0, 1.75, 0, 'B'],
+    [2.57, 1.0, 10.4, 0, 2.25, -0.4, GLASS],                     // window band
+    [2.3, 1.4, 0.1, 0, 2.05, 6.0, GLASS],                        // windscreen
+    [2.6, 0.35, 12.02, 0, 0.62, 0, TRIM],                        // skirt
+    [2.4, 0.18, 0.4, 0, 3.12, 5.0, LIGHT],                       // route sign
+    [0.45, 0.18, 0.05, -0.9, 0.9, 6.02, LIGHT], [0.45, 0.18, 0.05, 0.9, 0.9, 6.02, LIGHT],
+    ...wheels(2.5, 12, 0.5, 4.0, -3.6),
+  ]);
+}
+// cars face +z
 const KINDS = {
-  car: { len: 4.5, geo: () => boxes([[1.8, 0.75, 4.5, 0, 0.55], [1.6, 0.55, 2.3, 0, 1.2, -0.2]]), w: 1.8, rear: 2.25, a: 1.6, b: 2.2, vf: 1 },
-  suv: { len: 4.9, geo: () => boxes([[1.95, 0.95, 4.9, 0, 0.7], [1.8, 0.7, 3.0, 0, 1.5, -0.35]]), w: 1.95, rear: 2.45, a: 1.4, b: 2.1, vf: 0.98 },
-  van: { len: 5.4, geo: () => boxes([[2.0, 1.9, 5.4, 0, 1.2], [1.9, 0.6, 0.8, 0, 0.75, 2.7]]), w: 2.0, rear: 2.7, a: 1.1, b: 2.0, vf: 0.92 },
-  truck: { len: 12, geo: () => boxes([[2.5, 2.6, 2.4, 0, 1.6, 4.6], [2.55, 3.3, 9.2, 0, 2.15, -1.1], [2.3, 0.6, 12, 0, 0.45]]), w: 2.5, rear: 6, a: 0.7, b: 1.6, vf: 0.82 },
-  bus: { len: 12, geo: () => boxes([[2.55, 2.9, 12, 0, 1.75]]), w: 2.55, rear: 6, a: 0.8, b: 1.6, vf: 0.85 },
+  car: { len: 4.5, geo: () => sedan(4.5, 1.8), w: 1.8, rear: 2.25, a: 1.6, b: 2.2, vf: 1 },
+  suv: { len: 4.9, geo: () => suv(4.9, 1.95), w: 1.95, rear: 2.45, a: 1.4, b: 2.1, vf: 0.98 },
+  van: { len: 5.4, geo: () => van(5.4, 2.0), w: 2.0, rear: 2.7, a: 1.1, b: 2.0, vf: 0.92 },
+  truck: { len: 12, geo: () => truck([0.75, 0.12, 0.1]), w: 2.5, rear: 6, a: 0.7, b: 1.6, vf: 0.82 },
+  truck2: { len: 12, geo: () => truck([0.12, 0.28, 0.6]), w: 2.5, rear: 6, a: 0.7, b: 1.6, vf: 0.82 },
+  bus: { len: 12, geo: () => bus(), w: 2.55, rear: 6, a: 0.8, b: 1.6, vf: 0.85 },
 };
 const PAINT = ['#f2f2f0', '#f2f2f0', '#1c1d20', '#1c1d20', '#9ea3a8', '#9ea3a8', '#6c7177', '#b02a2a', '#1f4f9a', '#2c6e4f', '#c8b28a', '#e0a21c', '#5a3c7a'];
 
@@ -37,7 +101,7 @@ export class Traffic {
     this.cars = []; this.active = new Set();
     this.group = new THREE.Group(); scene.add(this.group);
     this.meshes = {};
-    const mat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.35 });
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.3, vertexColors: true });
     for (const k in KINDS) {
       const m = new THREE.InstancedMesh(KINDS[k].geo(), mat, MAX_CARS);
       m.count = 0; m.castShadow = true; m.receiveShadow = true; m.frustumCulled = false;
@@ -168,7 +232,7 @@ export class Traffic {
     }
     if (!lane) return;
     const r = Math.random();
-    const kind = flow.kind || (r < 0.62 ? 'car' : r < 0.82 ? 'suv' : r < 0.9 ? 'van' : r < 0.97 ? 'truck' : 'bus');
+    const kind = flow.kind || (r < 0.62 ? 'car' : r < 0.82 ? 'suv' : r < 0.9 ? 'van' : r < 0.935 ? 'truck' : r < 0.97 ? 'truck2' : 'bus');
     const K = KINDS[kind];
     const aggr = Math.pow(Math.random(), 1.6); // most drivers calm, a few aggressive
     const car = {
@@ -177,7 +241,7 @@ export class Traffic {
       a: K.a * (0.8 + aggr * 0.6), b: K.b, T: 1.7 - aggr * 0.8, s0: 2 + (1 - aggr) * 1.0,
       vf: K.vf * (0.88 + aggr * 0.3 + (Math.random() - 0.5) * 0.08), aggr, seed,
       path, pi: 0, ext: d.ext, dest: d.set, flow,
-      color: new THREE.Color(kind === 'bus' ? '#d9a21b' : kind === 'truck' ? ['#e9e9e6', '#b8352f', '#2f5d8c'][Math.random() * 3 | 0] : PAINT[Math.random() * PAINT.length | 0]),
+      color: new THREE.Color(kind === 'bus' ? ['#e8ecef', '#2f6fb3', '#c8382f'][Math.random() * 3 | 0] : kind.startsWith('truck') ? ['#eeeeea', '#e2e2dc', '#b9bcc0', '#d8cfb8'][Math.random() * 4 | 0] : PAINT[Math.random() * PAINT.length | 0]),
       nextConn: null, granted: false, wait: 0, stuck: 0, lc: null, lcTimer: Math.random() * 0.5, brake: false, crash: 0,
       born: this.time, planned: this.time, distract: 0, acc: 0,
     };
@@ -522,7 +586,7 @@ export class Traffic {
       const mesh = this.meshes[car.kind], i = counts[car.kind]++;
       mesh.setMatrixAt(i, m4.compose(pos, q, one));
       mesh.setColorAt(i, car.color);
-      tl.set(x - dx * car.len, y + (car.kind === 'truck' || car.kind === 'bus' ? 1.0 : 0.75), z - dz * car.len);
+      tl.set(x - dx * car.len, y + (car.len > 10 ? 1.0 : 0.75), z - dz * car.len);
       this.tail.setMatrixAt(ti, m4.compose(tl, q, tmpScale.set(car.w * 0.9, 1, 1)));
       const c = car.crash > 0 ? (blink ? HAZARD : DIM) : car.brake ? BRAKE : DIM;
       this.tail.setColorAt(ti++, c);
@@ -545,8 +609,8 @@ export class Traffic {
         for (const g of n.signal.groups) for (const e of g) {
           const lane = e.lanes[0];
           if (!lane) continue;
-          const p = pieceAt(lane, lane.length, {});
-          this.lightList.push({ node: n, edge: e, x: p.x - p.dz * 2.6, y: p.y, z: p.z + p.dx * 2.6 });
+          const p = pieceAt(lane, Math.max(0, lane.length - 1.5), {}), off = 1.8 + e.seg.type.shoulder + 0.7;
+          this.lightList.push({ node: n, edge: e, x: p.x - p.dz * off, y: p.y, z: p.z + p.dx * off });
         }
       }
       const m4 = new THREE.Matrix4();

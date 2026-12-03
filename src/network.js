@@ -121,6 +121,17 @@ function polyCross(A, B) {
 
 let NID = 1, SID = 1, EID = 1, CID = 1;
 
+// convex hull in place (monotone chain), counter-clockwise
+function hull(pts) {
+  const p = pts.slice().sort((a, b) => a.x - b.x || a.z - b.z);
+  const cr = (o, a, b) => (a.x - o.x) * (b.z - o.z) - (a.z - o.z) * (b.x - o.x);
+  const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  const h = lo.slice(0, -1).concat(up.slice(0, -1));
+  pts.length = 0; pts.push(...h);
+}
+
 export class Network {
   constructor(scene, aniso) {
     this.nodes = new Set(); this.segs = new Set(); this.edges = new Set();
@@ -128,8 +139,8 @@ export class Network {
     this.aniso = aniso;
     this.mats = {};
     for (const k in TYPES) this.mats[k] = new THREE.MeshStandardMaterial({ map: roadTexture(TYPES[k], aniso), roughness: 0.85, vertexColors: true });
-    this.sideMat = new THREE.MeshStandardMaterial({ color: '#a3a19a', roughness: 0.9 });
-    this.jMat = new THREE.MeshStandardMaterial({ map: asphaltTexture(aniso), roughness: 0.9, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    this.sideMat = new THREE.MeshStandardMaterial({ color: '#b9b6ad', roughness: 0.85, side: THREE.DoubleSide });
+    this.jMat = new THREE.MeshStandardMaterial({ map: asphaltTexture(aniso), roughness: 0.9, vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide });
     this.pierMat = new THREE.MeshStandardMaterial({ color: '#b5b2aa', roughness: 0.85 });
     this.piers = null;
     this.version = 0;
@@ -223,13 +234,6 @@ export class Network {
     const ends = this.ends(node);
     node.trim = new Map();
     if (ends.length <= 1) { for (const e of ends) node.trim.set(e.seg, 0); return; }
-    if (ends.length === 2) {
-      const [e1, e2] = ends;
-      const straight = -(e1.dir.x * e2.dir.x + e1.dir.z * e2.dir.z); // 1 = perfectly continuing
-      const r = straight > 0.97 ? 0.5 : Math.min(30, Math.max(e1.hw, e2.hw) * (1.2 + (1 - straight) * 2));
-      for (const e of ends) node.trim.set(e.seg, Math.min(r, e.seg.length * 0.4));
-      return;
-    }
     // highway splits and merges: the through road stays almost whole, the ramp peels away
     if (ends.every(e => e.seg.type.bwd === 0)) {
       let main = null, best = -1;
@@ -240,7 +244,7 @@ export class Network {
       }
       if (main) {
         for (const e of ends) {
-          if (main.includes(e)) { node.trim.set(e.seg, Math.min(3, e.seg.length * 0.3)); continue; }
+          if (main.includes(e)) { node.trim.set(e.seg, Math.min(0.3, e.seg.length * 0.3)); continue; }
           let r = 6;
           for (const m of main) {
             const cos = e.dir.x * m.dir.x + e.dir.z * m.dir.z;
@@ -251,12 +255,19 @@ export class Network {
         return;
       }
     }
-    const angs = ends.map(e => Math.atan2(e.dir.z, e.dir.x)).sort((p, q) => p - q);
-    let minGap = Math.PI * 2;
-    for (let i = 0; i < angs.length; i++) minGap = Math.min(minGap, ((angs[(i + 1) % angs.length] - angs[i]) + Math.PI * 2) % (Math.PI * 2) || Math.PI * 2);
-    const maxHW = Math.max(...ends.map(e => e.hw));
-    const r = clamp(maxHW / Math.tan(Math.max(minGap, 0.12) / 2), maxHW, ends.every(e => e.seg.type.bwd === 0) ? 32 : 45) + 1.5;
-    for (const e of ends) node.trim.set(e.seg, Math.min(r, e.seg.length * 0.45));
+    // each road is pulled back just far enough that its edges clear its neighbours'
+    const order = ends.map(e => ({ e, a: Math.atan2(e.dir.z, e.dir.x) })).sort((p, q) => p.a - q.a);
+    const need = (i, j) => {
+      const th = Math.acos(clamp(i.dir.x * j.dir.x + i.dir.z * j.dir.z, -1, 1));
+      if (th > Math.PI - 0.08) return 0;
+      return j.hw / Math.sin(th) + i.hw / Math.tan(th);
+    };
+    for (let k = 0; k < order.length; k++) {
+      const e = order[k].e, prev = order[(k + order.length - 1) % order.length].e, next = order[(k + 1) % order.length].e;
+      let d = Math.max(need(e, prev), need(e, next));
+      d = ends.length === 2 && d < 1 ? 0.5 : clamp(d + 1.5, 2, 40);
+      node.trim.set(e.seg, Math.min(d, e.seg.length * 0.45));
+    }
   }
 
   trimOf(node, s) { return node.trim?.get(s) ?? 0; }
@@ -312,17 +323,27 @@ export class Network {
       if (i < n - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
     }
     const topCount = idx.length;
-    for (const side of [-1, 1]) {
+    // sides: on the ground a low kerb face; in the air a concrete girder, a parapet wall and an underside
+    const strip = (fn, nx, ny, nz, flip) => {
       const base = pos.length / 3;
       for (let i = 0; i < n; i++) {
-        const p = samples[i], y = p.y + DECK, high = p.y > 1.5;
-        const x = p.x - p.tz * side * hw, z = p.z + p.tx * side * hw;
-        const top = high ? y + 0.9 : y, bot = high ? y - 1.3 : 0;
-        pos.push(x, top, z, x, bot, z); uv.push(0, 0, 0, 0); col.push(1, 1, 1, 1, 1, 1);
-        nor.push(-p.tz * side, 0, p.tx * side, -p.tz * side, 0, p.tx * side);
-        if (i < n - 1) { const k = base + i * 2; if (side > 0) idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); else idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
+        const [p1, p2] = fn(samples[i]);
+        pos.push(...p1, ...p2); uv.push(0, 0, 0, 0); col.push(1, 1, 1, 1, 1, 1);
+        const N = nx(samples[i]); nor.push(...N, ...N);
+        if (i < n - 1) { const k = base + i * 2; if (flip) idx.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); else idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
       }
+    };
+    const lift = p => clamp((p.y - 1.2) / 2.5, 0, 1);           // 0 on the ground, 1 on a bridge
+    const at = (p, off, y) => [p.x - p.tz * off, y, p.z + p.tx * off];
+    for (const side of [-1, 1]) {
+      const fl = side > 0;
+      const rail = p => p.y + DECK + lift(p) * 1.05, bot = p => (p.y < 1.6 ? 0 : p.y + DECK - 1.7);
+      const out = p => [-p.tz * side, 0, p.tx * side], inn = p => [p.tz * side, 0, -p.tx * side];
+      strip(p => [at(p, side * hw, rail(p)), at(p, side * hw, bot(p))], out, 0, 0, fl);                       // outer face
+      strip(p => [at(p, side * (hw - 0.45), rail(p)), at(p, side * hw, rail(p))], () => [0, 1, 0], 0, 0, fl);  // parapet top
+      strip(p => [at(p, side * (hw - 0.45), p.y + DECK), at(p, side * (hw - 0.45), rail(p))], inn, 0, 0, fl);  // parapet inner face
     }
+    strip(p => [at(p, -hw, p.y < 1.6 ? 0.01 : p.y + DECK - 1.7), at(p, hw, p.y < 1.6 ? 0.01 : p.y + DECK - 1.7)], () => [0, -1, 0], 0, 0, false); // underside
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
@@ -396,10 +417,11 @@ export class Network {
       for (const e of ends) {
         const s = e.seg, d = e.atA ? this.trimOf(node, s) : s.length - this.trimOf(node, s);
         const p = this.segAt(s, d), hw = e.hw;
-        corners.push({ x: p.x - p.tz * hw, z: p.z + p.tx * hw }, { x: p.x + p.tz * hw, z: p.z - p.tx * hw });
+        const ox = e.atA ? -p.tx * 0.4 : p.tx * 0.4, oz = e.atA ? -p.tz * 0.4 : p.tz * 0.4; // overlap the road end a little
+        corners.push({ x: p.x - p.tz * hw + ox, z: p.z + p.tx * hw + oz }, { x: p.x + p.tz * hw + ox, z: p.z - p.tx * hw + oz });
       }
+      hull(corners);
       const cx = corners.reduce((a, c) => a + c.x, 0) / corners.length, cz = corners.reduce((a, c) => a + c.z, 0) / corners.length;
-      corners.sort((p, q) => Math.atan2(p.z - cz, p.x - cx) - Math.atan2(q.z - cz, q.x - cx));
       const pos = [cx, y, cz], uv = [cx / 8, cz / 8], nor = [0, 1, 0], col = [1, 1, 1], idx = [];
       corners.forEach((c, i) => { pos.push(c.x, y, c.z); uv.push(c.x / 8, c.z / 8); nor.push(0, 1, 0); col.push(1, 1, 1); idx.push(0, ((i + 1) % corners.length) + 1, i + 1); });
       const geo = new THREE.BufferGeometry();
@@ -538,23 +560,40 @@ export class Network {
   }
 
   buildPiers() {
-    const spots = [];
+    const cols = [], caps = [];
+    const add = (x, z, y, w, ang) => {
+      const top = y + DECK - 1.7;
+      if (top < 1) return;
+      const n = w > 12 ? 2 : 1;
+      for (let k = 0; k < n; k++) {
+        const off = n === 1 ? 0 : (k ? 1 : -1) * w * 0.25;
+        cols.push({ x: x - Math.sin(ang) * off, z: z + Math.cos(ang) * off, h: top - 1.1, ang });
+      }
+      caps.push({ x, z, y: top - 1.1, w: w * 0.92, ang });
+    };
     for (const s of this.segs) {
       if (Math.max(s.a.p.y, s.b.p.y) < 2) continue;
-      const step = 26;
+      const step = 30, w = typeWidth(s.type);
       for (let d = step / 2; d < s.length; d += step) {
         const p = this.segAt(s, d);
-        if (p.y > 2) spots.push({ x: p.x, z: p.z, h: p.y + DECK - 1.3, w: Math.min(typeWidth(s.type) * 0.55, 9), a: Math.atan2(p.tz, p.tx) });
+        if (p.y > 3) add(p.x, p.z, p.y, w, Math.atan2(p.tz, p.tx));
       }
     }
-    if (this.piers) { this.group.remove(this.piers); this.piers.geometry.dispose(); }
-    const geo = new THREE.BoxGeometry(1, 1, 1); geo.translate(0, 0.5, 0);
-    this.piers = new THREE.InstancedMesh(geo, this.pierMat, Math.max(1, spots.length));
-    this.piers.count = spots.length;
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-    spots.forEach((p, i) => this.piers.setMatrixAt(i, m.compose(new THREE.Vector3(p.x, 0, p.z), q.setFromAxisAngle(up, -p.a), new THREE.Vector3(1.6, p.h, p.w))));
-    this.piers.castShadow = this.piers.receiveShadow = true;
-    this.group.add(this.piers);
+    for (const n of this.nodes) if (n.p.y > 3 && n.segs.length) {
+      const s = n.segs[0], p = this.segAt(s, s.a === n ? 0 : s.length);
+      add(n.p.x, n.p.z, n.p.y, typeWidth(s.type), Math.atan2(p.tz, p.tx));
+    }
+    for (const m of [this.piers, this.caps]) if (m) { this.group.remove(m); m.geometry.dispose(); }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    const cg = new THREE.CylinderGeometry(0.9, 1.05, 1, 12); cg.translate(0, 0.5, 0);
+    this.piers = new THREE.InstancedMesh(cg, this.pierMat, Math.max(1, cols.length));
+    this.piers.count = cols.length;
+    cols.forEach((c, i) => this.piers.setMatrixAt(i, m4.compose(new THREE.Vector3(c.x, 0, c.z), q.identity(), new THREE.Vector3(1, c.h, 1))));
+    const bg = new THREE.BoxGeometry(1, 1.1, 2.2); bg.translate(0, 0.55, 0);
+    this.caps = new THREE.InstancedMesh(bg, this.pierMat, Math.max(1, caps.length));
+    this.caps.count = caps.length;
+    caps.forEach((c, i) => this.caps.setMatrixAt(i, m4.compose(new THREE.Vector3(c.x, c.y, c.z), q.setFromAxisAngle(up, -c.ang + Math.PI / 2), new THREE.Vector3(c.w, 1, 1))));
+    for (const m of [this.piers, this.caps]) { m.castShadow = m.receiveShadow = true; this.group.add(m); }
   }
 
   // ---------- queries for the build tool ----------
