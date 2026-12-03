@@ -5,4 +5,6 @@
 - English UI first; other languages later.
 - The owner speaks Saudi Arabic; answer in it, short and clear.
 - Pushing to `main` publishes the game on GitHub Pages.
-- Files: `src/main.js` (scene, input, tools, budget), `src/camera.js` (camera rig), `src/city.js` (procedural ready-made city), `src/roads.js` (road splines, meshes, markings).
+- Files: `src/main.js` (scene, tools, UI, levels flow, goals), `src/camera.js` (camera rig), `src/city.js` (procedural city buildings), `src/network.js` (nodes, curved segments, lanes, junction connectors, signals, meshes), `src/build.js` (placing roads, auto junctions, cost checks), `src/traffic.js` (route planning, IDM driving, lane changes, right-of-way, car rendering), `src/levels.js` (street grid, zones, level definitions).
+- Traffic drives on the right. Lane index 0 = rightmost lane.
+- Controls: left-click builds, right-drag pans, middle-drag rotates/tilts, wheel zooms.

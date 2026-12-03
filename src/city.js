@@ -62,19 +62,10 @@ function makeGroundTexture() {
   return t;
 }
 
-function makeStreetTexture() {
-  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-  const g = c.getContext('2d');
-  g.fillStyle = '#55595f'; g.fillRect(0, 0, 64, 64);
-  const r = rng(3);
-  for (let i = 0; i < 400; i++) { g.fillStyle = `rgba(${r() < 0.5 ? '30,30,30' : '120,120,120'},0.25)`; g.fillRect(r() * 64, r() * 64, 1, 1); }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-export function buildCity(scene, maxAniso) {
-  const r = rng(20261203);
+export function buildCity(parent, maxAniso, opts = {}) {
+  const scene = new THREE.Group(); parent.add(scene);
+  const r = rng(opts.seed || 20261203);
+  const skip = opts.skip || (() => false);   // blocks kept empty (stadium, highway corridors…)
   const noise = (x, z) => Math.sin(x * 0.011 + 1.3) * Math.cos(z * 0.013 - 0.7) * 0.5 + Math.sin(x * 0.031 + z * 0.027) * 0.25;
 
   // ground
@@ -83,23 +74,7 @@ export function buildCity(scene, maxAniso) {
   ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true;
   scene.add(ground);
 
-  // streets
-  const streetTex = makeStreetTexture(); streetTex.anisotropy = maxAniso;
-  const streetMat = new THREE.MeshStandardMaterial({ map: streetTex, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const len = HALF * 2 + STREET;
-  const streetGeo = new THREE.PlaneGeometry(STREET, len); streetGeo.rotateX(-Math.PI / 2);
-  const uv = streetGeo.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) * len / 8);
-  const lines = [];
-  for (let s = -HALF; s <= HALF; s += CELL) lines.push(s);
-  const streets = new THREE.InstancedMesh(streetGeo, streetMat, lines.length * 2);
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-  let si = 0;
-  for (const s of lines) {
-    streets.setMatrixAt(si++, m4.compose(new THREE.Vector3(s, 0.02, 0), q.identity(), new THREE.Vector3(1, 1, 1)));
-    streets.setMatrixAt(si++, m4.compose(new THREE.Vector3(0, 0.02, s), q.setFromAxisAngle(up, Math.PI / 2), new THREE.Vector3(1, 1, 1)));
-  }
-  streets.receiveShadow = true;
-  scene.add(streets);
 
   // collect blocks, lots, trees
   const blocks = [], buildings = [], houses = [], trees = [];
@@ -108,6 +83,7 @@ export function buildCity(scene, maxAniso) {
     for (let bz = -HALF; bz < HALF; bz += CELL) {
       const cx = bx + CELL / 2, cz = bz + CELL / 2;
       const d = Math.hypot(cx, cz) + noise(cx, cz) * 120;
+      if (skip(cx, cz)) { blocks.push({ x: cx, z: cz, s: inner, park: true, empty: true }); continue; }
       const park = r() < (d < 250 ? 0.06 : 0.1);
       blocks.push({ x: cx, z: cz, s: inner, park });
       const pad = 4, area = inner - pad * 2;
@@ -122,7 +98,7 @@ export function buildCity(scene, maxAniso) {
           const ox = (i % 2 ? 1 : -1) * w / 2, oz = (i < 2 ? -1 : 1) * w / 2;
           const sw = w * (0.7 + r() * 0.25), sd = w * (0.7 + r() * 0.25);
           const h = 45 + Math.pow(r(), 1.6) * 150 * (1 - d / 300);
-          buildings.push({ x: cx + ox, z: cz + oz, w: sw, d: sd, h, c: ['#c9ced6', '#aeb9c6', '#d8d2c4', '#9aa7b4', '#e2e4e6'][r() * 5 | 0] });
+          buildings.push({ zone: 'work', x: cx + ox, z: cz + oz, w: sw, d: sd, h, c: ['#c9ced6', '#aeb9c6', '#d8d2c4', '#9aa7b4', '#e2e4e6'][r() * 5 | 0] });
         }
         if (n === 2) trees.push({ x: cx + w / 2, z: cz + w / 2, s: 1 }, { x: cx + w / 2 + 8, z: cz + w / 2 - 6, s: 0.9 });
       } else if (d < 460) {
@@ -132,7 +108,7 @@ export function buildCity(scene, maxAniso) {
           if (i === 1 && j === 1) { trees.push({ x: cx, z: cz, s: 1.1 }); continue; }
           if (r() < 0.12) continue;
           const h = 9 + r() * 22 + Math.max(0, (460 - d) / 12);
-          buildings.push({ x: cx - area / 2 + w * (i + 0.5), z: cz - area / 2 + w * (j + 0.5), w: w * 0.92, d: w * 0.92, h,
+          buildings.push({ zone: 'mixed', x: cx - area / 2 + w * (i + 0.5), z: cz - area / 2 + w * (j + 0.5), w: w * 0.92, d: w * 0.92, h,
             c: ['#e3d3b8', '#d9b99b', '#c8cdd2', '#e8e1d2', '#c99f84', '#b9c4c9'][r() * 6 | 0] });
         }
       } else {
@@ -142,7 +118,7 @@ export function buildCity(scene, maxAniso) {
           const edge = i === 0 || j === 0 || i === per - 1 || j === per - 1;
           const x = cx - area / 2 + w * (i + 0.5), z = cz - area / 2 + w * (j + 0.5);
           if (!edge || r() < 0.1) { if (r() < 0.6) trees.push({ x: x + (r() - 0.5) * 6, z: z + (r() - 0.5) * 6, s: 0.6 + r() * 0.5 }); continue; }
-          houses.push({ x, z, w: w * 0.6, d: w * 0.6, h: 4 + r() * 3, c: ['#f1e6d2', '#e9d6c0', '#dfe4e2', '#f4efe6', '#e6cfb4'][r() * 5 | 0],
+          houses.push({ zone: 'home', x, z, w: w * 0.6, d: w * 0.6, h: 4 + r() * 3, c: ['#f1e6d2', '#e9d6c0', '#dfe4e2', '#f4efe6', '#e6cfb4'][r() * 5 | 0],
             roof: ['#9b4b3c', '#6e5148', '#7a7f87', '#a35f45'][r() * 4 | 0], rot: (r() * 4 | 0) * Math.PI / 2 });
         }
       }
@@ -205,24 +181,23 @@ export function buildCity(scene, maxAniso) {
 
   const zero = new THREE.Matrix4().makeScale(0, 0, 0);
 
-  // Remove buildings and trees under a new road. Returns how many were demolished.
+  // Remove buildings and trees under a road. points carry the road elevation (y): a bridge high
+  // enough clears low buildings, a road at ground level removes everything in its way.
+  const near = (p, x, z, hw, hd, r) => {
+    const dx = Math.max(Math.abs(p.x - x) - hw, 0), dz = Math.max(Math.abs(p.z - z) - hd, 0);
+    return dx * dx + dz * dz < r * r;
+  };
   function clearAlong(points, halfWidth) {
     let nb = 0;
-    const hit = (x, z, hw, hd) => {
-      for (const p of points) {
-        const dx = Math.max(Math.abs(p.x - x) - hw, 0), dz = Math.max(Math.abs(p.z - z) - hd, 0);
-        if (dx * dx + dz * dz < halfWidth * halfWidth) return true;
-      }
-      return false;
-    };
     for (const b of all) {
-      if (b.gone || !hit(b.x, b.z, b.w / 2, b.d / 2)) continue;
+      if (b.gone) continue;
+      if (!points.some(p => p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) continue;
       b.gone = true; nb++; b.h = 0;
       bmesh.setMatrixAt(b.i, zero);
       if (b.ri !== undefined) roofs.setMatrixAt(b.ri, zero);
     }
     for (const t of trees) {
-      if (t.gone || !hit(t.x, t.z, 1.5, 1.5)) continue;
+      if (t.gone || !points.some(p => p.y < 10 && near(p, t.x, t.z, 1.5, 1.5, halfWidth))) continue;
       t.gone = true;
       trunks.setMatrixAt(t.i, zero); crowns.setMatrixAt(t.i, zero);
     }
@@ -230,17 +205,9 @@ export function buildCity(scene, maxAniso) {
     trunks.instanceMatrix.needsUpdate = crowns.instanceMatrix.needsUpdate = true;
     return nb;
   }
-
-  // Count what a road would demolish without doing it (for the cost preview).
   function countAlong(points, halfWidth) {
     let n = 0;
-    for (const b of all) {
-      if (b.gone) continue;
-      for (const p of points) {
-        const dx = Math.max(Math.abs(p.x - b.x) - b.w / 2, 0), dz = Math.max(Math.abs(p.z - b.z) - b.d / 2, 0);
-        if (dx * dx + dz * dz < halfWidth * halfWidth) { n++; break; }
-      }
-    }
+    for (const b of all) if (!b.gone && points.some(p => p.y < b.h + 3 && near(p, b.x, b.z, b.w / 2, b.d / 2, halfWidth))) n++;
     return n;
   }
 
@@ -259,5 +226,5 @@ export function buildCity(scene, maxAniso) {
     return m;
   }
 
-  return { clearAlong, countAlong, heightAt, stats: { buildings: all.length, trees: trees.length } };
+  return { group: scene, buildings: all, clearAlong, countAlong, heightAt, stats: { buildings: all.length, trees: trees.length } };
 }

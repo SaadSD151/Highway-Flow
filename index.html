@@ -12,26 +12,93 @@
   <canvas id="view"></canvas>
 
   <div id="topbar">
-    <div class="brand">Highway<span>Flow</span></div>
+    <button id="menuBtn" class="brand" title="Levels">Highway<span>Flow</span></button>
+    <div class="stat"><small>Level</small><b id="lvl">–</b></div>
     <div class="stat"><small>Budget</small><b id="money">$0</b></div>
-    <div class="stat"><small>Roads</small><b id="roadlen">0 m</b></div>
+    <div class="stat"><small>Time</small><b id="clock">07:00</b></div>
+    <div id="simbar">
+    <button data-speed="0" title="Pause (Space)">❚❚</button>
+    <button data-speed="1">1×</button>
+    <button data-speed="2">2×</button>
+    <button data-speed="4">4×</button>
+    <span class="sep"></span>
+    <button id="heatBtn" title="Traffic heat map (H)">Heat map</button>
+    </div>
+
+  </div>
+
+  <div id="panel">
+    <div class="row big"><span>Traffic flow</span><b id="flow">100%</b></div>
+    <div class="meter"><i id="flowBar"></i></div>
+    <div class="row"><span>Cars</span><b id="cars">0</b></div>
+    <div class="row"><span>Trips / min</span><b id="tpm">0</b></div>
+    <div class="row"><span>Avg trip</span><b id="trip">–</b></div>
+    <div class="row warnrow"><span>No route</span><b id="failed">0</b></div>
+    <div id="goals"></div>
   </div>
 
   <div id="hint"></div>
+  <div id="toast"></div>
 
   <div id="toolbar">
-    <button data-tool="view" class="on" title="Move camera (1)"><i>✥</i>View</button>
-    <button data-tool="road" title="Build road (2)"><i>━</i>Road</button>
-    <button data-tool="bulldoze" title="Remove road (3)"><i>✖</i>Bulldoze</button>
+    <div class="grp">
+      <button data-tool="view" title="Move camera (1)"><i>✥</i>View</button>
+      <button data-tool="road" title="Build road (2)"><i>━</i>Road</button>
+      <button data-tool="upgrade" title="Change a road to the selected type, or flip a one-way road (3)"><i>⇄</i>Upgrade</button>
+      <button data-tool="bulldoze" title="Remove road (4)"><i>✖</i>Bulldoze</button>
+    </div>
     <span class="sep"></span>
-    <div id="lanes">
-      <button data-lanes="2" title="2-lane street">2</button>
-      <button data-lanes="4" class="on" title="4-lane avenue">4</button>
-      <button data-lanes="6" title="6-lane highway">6</button>
-      <small>lanes</small>
+    <div class="grp" id="types">
+      <div class="col"><small>Two-way</small><div>
+        <button data-type="st2" title="Street · 2 lanes · 50 km/h">Street</button>
+        <button data-type="av4" title="Avenue · 4 lanes · 60 km/h">Avenue</button>
+      </div></div>
+      <div class="col"><small>One-way</small><div>
+        <button data-type="ow1" title="Ramp · 1 lane · 70 km/h">Ramp</button>
+        <button data-type="ow2" title="Ramp · 2 lanes · 70 km/h">Ramp 2</button>
+        <button data-type="ow3" title="Highway · 3 lanes · 100 km/h">Highway</button>
+        <button data-type="ow4" title="Highway · 4 lanes · 100 km/h">Hwy 4</button>
+      </div></div>
+    </div>
+    <span class="sep"></span>
+    <div class="grp" id="opts">
+      <button id="curveBtn" title="Straight or curved road (C)"><i id="curveIco">╱</i><span id="curveTxt">Straight</span></button>
+      <div class="elev">
+        <button id="elevDown" title="Lower (Page Down or [)">▼</button>
+        <div><small>Height</small><b id="elev">0 m</b></div>
+        <button id="elevUp" title="Raise (Page Up or ])">▲</button>
+      </div>
     </div>
     <span class="sep"></span>
     <button id="undo" title="Undo (Ctrl+Z)"><i>↶</i>Undo</button>
+  </div>
+
+  <div id="menu" class="overlay">
+    <div class="card">
+      <h1>Highway<span>Flow</span></h1>
+      <p class="sub">Build highways, ramps and interchanges. Untangle the city's traffic.</p>
+      <div id="levelList"></div>
+      <p class="keys">Left-click: build · Right-drag: move · Middle-drag: rotate &amp; tilt · Wheel: zoom · Esc: cancel</p>
+    </div>
+  </div>
+
+  <div id="intro" class="overlay hidden">
+    <div class="card small">
+      <h2 id="introTitle"></h2>
+      <p id="introBrief"></p>
+      <ul id="introGoals"></ul>
+      <p class="tip" id="introTip"></p>
+      <button class="primary" id="introGo">Start</button>
+    </div>
+  </div>
+
+  <div id="win" class="overlay hidden">
+    <div class="card small">
+      <h2>Level complete</h2>
+      <div id="stars"></div>
+      <p id="winText"></p>
+      <div class="btns"><button id="winStay">Keep building</button><button class="primary" id="winNext">Next level</button></div>
+    </div>
   </div>
 
   <div id="loading">Building the city…</div>
